@@ -203,7 +203,8 @@ async function permissionArgs($: EngineInterface, backend: Backend, mode?: strin
       '--disable', 'image_generation', '--disable', 'skill_mcp_dependency_install',
       '-c', 'web_search="disabled"',
     ] : []),
-    ...(mode === 'auto' ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
+    // Always explicit: the user's config.toml must not widen network access.
+    ...(readOnly(mode) ? [] : ['-c', `sandbox_workspace_write.network_access=${mode === 'auto'}`]),
   ]
 }
 

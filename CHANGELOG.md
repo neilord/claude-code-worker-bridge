@@ -14,6 +14,10 @@ Released 2026-12-10.
 - Every plugin carries an icon and documentation and support links for directory
   listings.
 - `main` now only takes release commits that raise the version.
+- **Security** — Codex workers in `default` and `acceptEdits` now turn network
+  access off explicitly. Before, a `sandbox_workspace_write.network_access`
+  setting in `~/.codex/config.toml` could give them network access the
+  permission mapping does not allow. Verified live with Codex CLI 0.172.0.
 
 ## 0.7.0
 

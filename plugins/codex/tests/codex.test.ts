@@ -378,6 +378,8 @@ test('Codex uses the workspace sandbox by default and reserves full access for e
   for (const run of runs.slice(4))
     expect(run.argv).toEqual(expect.arrayContaining(['--ignore-user-config', '--ignore-rules', 'mcp_servers={}', 'apps', 'hooks']))
   expect(runs.filter(r => r.argv.includes('sandbox_workspace_write.network_access=true'))).toEqual([runs[0]])
+  // Writable non-auto modes turn network off explicitly, so ~/.codex/config.toml cannot widen them.
+  expect(runs.filter(r => r.argv.includes('sandbox_workspace_write.network_access=false'))).toEqual([runs[2], runs[3]])
 })
 
 test('with the hand-back request hidden from every message, the tool or a re-ask still routes the report through SubagentHandback', async ($, on) => {
