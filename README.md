@@ -238,6 +238,22 @@ resume the conversation there. If Claude Code removes a clean checkout, the
 bridge can recreate it at its original path and commit. The bridge also uses
 the engine checkout for Workflows when Claude Code exposes it.
 
+### Review before Claude stops
+
+Set `reviewGate` to an enabled family name on either worker plugin. The default
+is `""` (off). For example, enable `codex:sol` as the reviewer:
+
+```sh
+printf '%s\n' '{"reviewGate":"sol"}' | claude plugin configure codex@worker-bridge --values-stdin
+```
+
+The reviewer receives a bounded Git patch including non-ignored untracked
+files. Critical or high findings send Claude back to fix them or explain why
+they are false positives. Codex takes precedence when both plugins have an
+enabled reviewer. Codex reviews read-only. Antigravity reviews only in writable
+parent modes, using its terminal sandbox. Choose `agy:neon` for a review by a
+different model family from Claude.
+
 ### Workflow structured output
 
 Pass `schema` in the Workflow options to have Claude Code validate the

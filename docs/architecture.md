@@ -95,6 +95,21 @@ starts can fall back to exec. A failure after start ends the run so the prompt
 cannot be replayed. On shutdown the bridge closes the process group and
 removes the private input file and its directory.
 
+## Stop review gate
+
+An enabled `classic.Stop` hook inspects the main session's Git worktree after
+downstream Stop hooks allow continuation. It skips follow-up stops marked
+`stop_hook_active`. Antigravity checks the engine's enabled plugin options for
+a valid Codex reviewer, so Codex takes precedence in either registration order.
+
+The bridge hashes the full patch before capping the review brief at 96 KiB.
+It saves successful review fingerprints in the plugin store under the session
+ID. The review runs directly through the selected CLI with a JSON schema and
+an eight-minute process timeout. Codex uses the hardened read-only exec flags.
+Antigravity keeps the sandbox even when the parent allows permission bypass.
+Only critical and high findings block a stop. Failures allow it and surface a
+toast where available. Review logs use the existing bridge journal.
+
 ## State and logs
 
 Persistent state lives in the plugin store (thread, directory, worktree and inbox).

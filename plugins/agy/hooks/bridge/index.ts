@@ -1,6 +1,7 @@
 import type { PluginOptions, Register, ToolCallResult } from 'claude-code'
 import { bridgeError, hookError } from './errors'
 import { agentRegistrations, backendOf, resolveModel, type Backend } from './families'
+import { registerGate } from './gate'
 import { GUIDE_HANDOFF, renderGuide, type GuideContribution } from './guide'
 import { AGY_READ_ONLY_ERROR, readOnly } from './permissions'
 import { stopActiveRuns } from './process'
@@ -23,6 +24,7 @@ export { runCodex, stopActiveRuns } from './process'
 export function registerBridge(on: Parameters<Register>[0], selected: Backend, options: PluginOptions) {
   const registrations = agentRegistrations(selected, options)
   const enabled = new Map(registrations.map(r => [`${selected}:${r.name}`, r.name]))
+  registerGate(on, selected, options.reviewGate, registrations.map(r => r.name))
   // Keep ownership established by the engine even if loading the state fails.
   const discovered = new Map<string, string>()
   const knownFamily = (id: string) => {

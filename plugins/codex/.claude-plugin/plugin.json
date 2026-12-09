@@ -19,6 +19,12 @@
     "name": "neilord"
   },
   "userConfig": {
+    "reviewGate": {
+      "type": "string",
+      "title": "Stop review family",
+      "description": "Review working tree changes before Claude stops. Use sol or an enabled opt-in family. Leave blank to turn off.",
+      "default": ""
+    },
     "codexBackend": {
       "type": "string",
       "title": "Codex backend",

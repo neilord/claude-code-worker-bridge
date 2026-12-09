@@ -20,6 +20,12 @@
     "name": "neilord"
   },
   "userConfig": {
+    "reviewGate": {
+      "type": "string",
+      "title": "Stop review family",
+      "description": "Review working tree changes before Claude stops in writable modes. Use neon, opus, or an enabled opt-in family. Leave blank to turn off.",
+      "default": ""
+    },
     "guidePath": {
       "type": "string",
       "title": "Worker guide path",
