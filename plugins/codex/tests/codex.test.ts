@@ -1,7 +1,7 @@
 import { expect, test, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { EngineInterface, Hook, Next, On, PluginOptions, ToolDescribeInput, ToolDescribeResult } from 'claude-code'
-import { registerBridge } from '../hooks/bridge'
+import { registerBridge } from '../hooks/bridge/index'
 
 const STREAM = (thread: string, answer: string) =>
   [

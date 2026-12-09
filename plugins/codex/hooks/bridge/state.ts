@@ -1,0 +1,115 @@
+import type { EngineInterface } from 'claude-code'
+import { backendOf, type Backend } from './families'
+import type { Schema } from './schema'
+import { cleanMessage } from './text'
+
+export type CodexAgent = {
+  backend?: Backend
+  family: string
+  effort?: string
+  permissionMode?: string
+  worktree?: boolean
+  cwd?: string
+  spawnModel?: string
+  initialPrompt?: string
+  workflow?: true
+  workflowSpawnCwd?: string
+  agentToolWorktree?: boolean
+  outputSchema?: string
+  originalSchema?: Schema
+  spawnError?: string
+  thread?: string
+  answer?: string
+  structuredAnswer?: Record<string, unknown>
+  retryPrompt?: string
+  schemaAttempt?: { turnId: string; answer: string; confirmed: boolean }
+  // The bridge-managed worktree, its repository and starting commit.
+  worktreePath?: string
+  repo?: string
+  base?: string
+  manualWorktree?: boolean
+  engineWorktree?: string
+}
+
+// agentId -> its Codex settings and thread. Mirrored in $.store so a module
+// reload or a resumed session can still continue a Codex thread.
+export const agents = new Map<string, CodexAgent>()
+// Agent tool_use_id -> what the call asked for, until agent.spawn names the id.
+export const pending = new Map<string, { effort?: string; worktree: boolean }>()
+// Core starts the loop before agent.spawn returns. Its first step must wait
+// for the spawn hook to save settings, rather than inventing a bare agent.
+export const spawning = new Set<Promise<void>>()
+// Store owns the inbox; these locks only serialize concurrent read/modify/write.
+const inboxLocks = new Map<string, Promise<unknown>>()
+export const messageWakes = new Map<string, () => void>()
+export const closing = new Set<string>()
+type Delivery = { text: string; toolId?: string }
+type Inbox = {
+  pending: Delivery[]
+  turnId?: string
+  transcript: string[]
+  toolIds?: string[]
+}
+
+export async function readInbox($: EngineInterface, agentId: string): Promise<Inbox> {
+  const state = await $.store.get(`inbox:${agentId}`) as Inbox | string[] | undefined
+  if (state && !Array.isArray(state)) return state
+  return { pending: (state ?? []).map(text => ({ text: cleanMessage(text) })), transcript: [] }
+}
+
+export async function withInbox<T>(agentId: string, action: () => Promise<T>): Promise<T> {
+  const previous = inboxLocks.get(agentId) ?? Promise.resolve()
+  const current = previous.catch(() => undefined).then(action)
+  inboxLocks.set(agentId, current)
+  try { return await current }
+  finally { if (inboxLocks.get(agentId) === current) inboxLocks.delete(agentId) }
+}
+
+// A message for an agent whose run is in progress waits here; Codex
+// cannot take input mid-run, so the bridge sends it once the run ends.
+export async function enqueue($: EngineInterface, agentId: string, message: string, toolId?: string) {
+  const text = cleanMessage(message)
+  const queued = await withInbox(agentId, async () => {
+    if (closing.has(agentId)) return false
+    if (!text) return true
+    const inbox = await readInbox($, agentId)
+    if (toolId && inbox.toolIds?.includes(toolId)) return true
+    await $.store.set(`inbox:${agentId}`, {
+      ...inbox,
+      pending: [...inbox.pending, { text, toolId }],
+      toolIds: toolId ? [...(inbox.toolIds ?? []), toolId] : inbox.toolIds,
+    })
+    return true
+  })
+  if (queued) messageWakes.get(agentId)?.()
+  return queued
+}
+
+export async function drainInbox($: EngineInterface, agentId: string): Promise<string[]> {
+  return withInbox(agentId, async () => {
+    const inbox = await readInbox($, agentId)
+    const follow = inbox.pending.map(entry => entry.text).filter(Boolean)
+    if (inbox.pending.length) await $.store.set(`inbox:${agentId}`, { ...inbox, pending: [] })
+    // Coordinate the final empty check and core delivery with enqueue.
+    if (!follow.length) closing.add(agentId)
+    return follow
+  })
+}
+
+export async function lookup($: EngineInterface, agentId: string, backend: Backend, family: string): Promise<CodexAgent> {
+  const known = agents.get(agentId)
+  if (known && backendOf(known) === backend && known.family === family) return known
+  const stored = (await $.store.get(`agent:${agentId}`)) as CodexAgent | undefined
+  if (stored && backendOf(stored) === backend && stored.family === family) {
+    agents.set(agentId, stored)
+    return stored
+  }
+  const fresh: CodexAgent = { backend, family, cwd: await $.session.cwd().catch(() => undefined) }
+  agents.set(agentId, fresh)
+  return fresh
+}
+
+export async function remember($: EngineInterface, agentId: string, agent: CodexAgent) {
+  agents.set(agentId, agent)
+  await $.store.set(`agent:${agentId}`, agent)
+}

@@ -12,7 +12,7 @@ that apply to people and coding agents alike.
 
 ## Changing the bridge
 
-1. Edit `src/bridge.ts`, never `plugins/*/hooks/bridge.ts`.
+1. Edit the bridge modules under `src/`.
 2. Run `bash scripts/sync-bridge.sh`.
 3. Add or update a test in `plugins/codex/tests/` or `plugins/agy/tests/`.
 4. Run the checks below. For changes to spawn flags, permissions, worktrees, follow-ups or
@@ -42,7 +42,7 @@ Coding agents are welcome; keep the `Co-Authored-By` trailer.
 ## Releases (maintainer only)
 
 `main` only takes release commits ([ADR 0007](docs/decisions/0007-bundle-plugin-and-release-policy.md)).
-Work on a branch. To release, bump `VERSION` in `src/bridge.ts` and the `version` in all
+Work on a branch. To release, bump `VERSION` in `src/families.ts` and the `version` in all
 four `plugin.json` files together, run `bash scripts/sync-bridge.sh`, add a CHANGELOG
 entry, and run the checks. On the clean release commit:
 

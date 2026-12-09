@@ -2,8 +2,8 @@
 
 Claude Code plugin marketplace `worker-bridge` with `codex` (Codex CLI workers),
 `agy` (Antigravity CLI workers), the standalone `conductor` skill, and the `worker-bridge`
-bundle plugin that installs all three. One hooks bridge,
-`src/bridge.ts`, intercepts `Agent` spawns so the CLIs behave as native subagents.
+bundle plugin that installs all three. The hooks bridge in `src/` intercepts `Agent`
+spawns so the CLIs behave as native subagents.
 TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
 
 ## Commands (repo root)
@@ -11,7 +11,7 @@ TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
 | Task | Command |
 | --- | --- |
 | Bridge tests (mocked worker CLIs) | `bash kit/test.sh` |
-| Copy `src/bridge.ts` into both plugins | `bash scripts/sync-bridge.sh` |
+| Sync `src/` into both plugins | `bash scripts/sync-bridge.sh` |
 | Check the copies are in sync | `bash scripts/sync-bridge.sh --check` |
 | Docs and version checks | `bash scripts/check-docs.sh` |
 | Validate manifests | `claude plugin validate --strict .`, then each folder in `plugins/` |
@@ -25,10 +25,10 @@ TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
   Codex or Antigravity run, a model, a sandbox or a worktree. Say which checks you ran
   and which you skipped. Changes to spawn, permissions, worktrees, follow-ups or the model
   menu need a live check ([docs/testing.md](docs/testing.md)).
-- **Never hand-edit `plugins/*/hooks/bridge.ts`.** Edit `src/bridge.ts`, then run
-  `bash scripts/sync-bridge.sh` ([ADR 0004](docs/decisions/0004-shared-bridge-copied-per-plugin.md)).
+- **Never hand-edit `plugins/*/hooks/bridge/`.** Edit `src/`, then run
+  `bash scripts/sync-bridge.sh` ([ADR 0006](docs/decisions/0006-shared-bridge-modules.md)).
 - **Versions move together.** All `plugin.json` versions equal `VERSION` in
-  `src/bridge.ts`, and each bump has a CHANGELOG entry. `scripts/check-docs.sh` enforces it.
+  `src/families.ts`, and each bump has a CHANGELOG entry. `scripts/check-docs.sh` enforces it.
 - **Permissions mirror the parent mode.** Never widen a worker's permissions beyond the
   mapping in the README. A change to the mapping needs an ADR
   ([ADR 0005](docs/decisions/0005-read-only-workers.md)).
@@ -55,6 +55,6 @@ TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
 | Why it is built this way | [docs/decisions/](docs/decisions/) |
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
 | Contributing, security reports | [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) |
-| Bridge source | `src/bridge.ts` (per-plugin entry: `plugins/*/hooks/register.ts`) |
+| Bridge source | `src/` (entry `src/index.ts`, loaded through each plugin's `hooks/register.ts`) |
 | Engine API types | `.claude-plugin/types/claude-code/index.d.ts` (generated, local) |
 | Conductor skill | `plugins/conductor/skills/conductor/SKILL.md` |

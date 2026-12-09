@@ -10,4 +10,5 @@ record instead of editing it.
 - [0003](0003-permission-mode-mirroring.md) Permission-mode mirroring
 - [0004](0004-shared-bridge-copied-per-plugin.md) One shared bridge, copied per plugin
 - [0005](0005-read-only-workers.md) Read-only workers and fail-closed permission mapping
+- [0006](0006-shared-bridge-modules.md) Shared bridge modules copied per plugin
 - [0007](0007-bundle-plugin-and-release-policy.md) Bundle plugin and release policy

@@ -1,6 +1,6 @@
 # 0004 One shared bridge, copied per plugin
 
-- Status: Accepted
+- Status: Superseded by [0006](0006-shared-bridge-modules.md)
 - Date: 2026-12-09
 
 ## Decision

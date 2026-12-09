@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { EngineInterface } from 'claude-code'
-import { progressOf, runCodex, stopActiveRuns } from '../hooks/bridge'
+import { progressOf, runCodex, stopActiveRuns } from '../hooks/bridge/index'
 
 // One controllable child read and a fake interval clock; no real minute waits.
 function fixture(backend: 'codex' | 'agy' = 'codex') {

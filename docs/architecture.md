@@ -8,8 +8,8 @@ Claude Code subagents. It is a hooks module, not an MCP server and not a wrapper
 
 | Path | Role |
 | --- | --- |
-| `src/bridge.ts` | All logic for both backends. The single source of truth. |
-| `plugins/{codex,agy}/hooks/bridge.ts` | Generated copies of `src/bridge.ts` ([ADR 0004](decisions/0004-shared-bridge-copied-per-plugin.md)). |
+| `src/` | Shared source tree. `index.ts` registers hooks, `step.ts` handles worker turns, `process.ts` runs child streams, and `backends/` holds CLI transports. |
+| `plugins/{codex,agy}/hooks/bridge/` | Generated copies of the `src/` tree ([ADR 0006](decisions/0006-shared-bridge-modules.md)). |
 | `plugins/*/hooks/register.ts` | Entry point; selects the backend (`'codex'` or `'agy'`). |
 | `plugins/*/hooks/hooks.json` | Points Claude Code at `register.ts`. |
 | `plugins/*/.claude-plugin/plugin.json` | Plugin manifests, versions and worker options. |
@@ -76,6 +76,7 @@ caches the resulting tool description for the session.
 
 Persistent state lives in the plugin store (thread, directory, worktree and inbox).
 Summary logs begin with the bridge `VERSION` and can contain task content.
+The version is defined in `src/families.ts`.
 The bridge keeps a bounded, periodically flushed log in `worker-bridge-logs/`
 under the Claude configuration directory. It creates the directory with mode
 `0700` and each log with mode `0600`, and prunes logs older than seven days.
@@ -85,4 +86,4 @@ under the Claude configuration directory. It creates the directory with mode
 - **Worker**: a CLI process doing a subagent's job. **Backend**: `codex` or `agy`.
 - **Family**: a model line that the bridge resolves to a concrete model (`sol`, `neon`).
 - **Mirroring**: deriving the worker's sandbox from the parent's permission mode.
-- **Bridge**: `src/bridge.ts` and its per-plugin copies.
+- **Bridge**: the modules in `src/` and their per-plugin copies.

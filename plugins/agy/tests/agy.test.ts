@@ -1,7 +1,7 @@
 import { expect, test, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { agentRegistrations } from '../hooks/bridge'
+import { agentRegistrations } from '../hooks/bridge/index'
 
 // A trimmed real `agy --output-format stream-json` run: init, a tool step, the result.
 const AGY_STREAM = (conv: string, answer: string) =>
