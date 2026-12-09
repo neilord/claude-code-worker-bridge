@@ -8,6 +8,7 @@ import { schemaObject, workflowPrompt } from './schema'
 import { agents, enqueue, messageWakes, pending, remember, spawning, type CodexAgent } from './state'
 import { registerStep } from './step'
 import { jsonObject } from './text'
+import { checkHealth, reportHealth } from './health'
 
 export { progressOf } from './backends/codex-exec'
 export type { Run } from './backends/types'
@@ -98,6 +99,8 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    // Fire and forget: a slow CLI probe must never delay session start.
+    void checkHealth($, selected).then(report => reportHealth($, report)).catch(() => undefined)
     for (const r of registrations) await $.agent.register(r)
     return started
   })

@@ -129,16 +129,19 @@ export async function resolveModel($: EngineInterface, family: string, backend: 
 
 // The codex binary. A session started over SSH may run without the login
 // shell's PATH, so look in the usual install places before trusting PATH.
+// Where the bridge looks for worker CLIs before PATH, in order.
+export const binDirs = (home: string | undefined) => [`${home}/.local/bin`, '/opt/homebrew/bin', '/usr/local/bin', `${home}/.npm-global/bin`]
+
 export async function codexBin($: EngineInterface): Promise<string> {
   const home = await $.env.get('HOME')
-  for (const dir of [`${home}/.local/bin`, '/opt/homebrew/bin', '/usr/local/bin', `${home}/.npm-global/bin`])
+  for (const dir of binDirs(home))
     if (await $.fs.exists(`${dir}/codex`).catch(() => false)) return `${dir}/codex`
   return 'codex'
 }
 
 export async function agyBin($: EngineInterface): Promise<string> {
   const home = await $.env.get('HOME')
-  for (const dir of [`${home}/.local/bin`, '/opt/homebrew/bin', '/usr/local/bin', `${home}/.npm-global/bin`])
+  for (const dir of binDirs(home))
     if (await $.fs.exists(`${dir}/agy`).catch(() => false)) return `${dir}/agy`
   const lookup = await $.process.run(['sh', '-c', 'command -v agy'], { timeoutMs: 2000 }).catch(() => undefined)
   const path = lookup?.stdout.trim()
