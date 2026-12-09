@@ -39,7 +39,6 @@ function fixture(options: {
     process: {
       run: async (argv: readonly string[], init: ProcessRunInit) => {
         runs.push({ argv, timeoutMs: init.timeoutMs })
-        if (argv[2] === 'command -v agy') return { ...OK, stdout: `${PATH_FIRST}\n` }
         if (argv[3] === 'worker-bridge-path') return { ...OK, stdout: `${PATH_FIRST}\0${PATH_LATER}\0` }
         if (argv[3] === 'worker-bridge-health') {
           writes.push(argv.slice(4))
@@ -78,7 +77,7 @@ test('Antigravity uses its shared PATH fallback when no candidate exists', async
   const report = await checkHealth($, 'agy')
   expect(report.problems).toEqual([])
   expect(report.binary).toBe(PATH_FIRST)
-  expect(runs.some(({ argv }) => argv[2] === 'command -v agy')).toBe(true)
+  expect(runs.some(({ argv }) => argv[3] === 'worker-bridge-path')).toBe(true)
 })
 
 test('Antigravity reports PATH version skew and an account plugin that shadows the marketplace', async () => {

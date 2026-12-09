@@ -3,7 +3,7 @@ import { connectCodexAppServer } from './backends/codex-app-server'
 import { transports } from './backends/index'
 import type { Run, WorkerConnection } from './backends/types'
 import { bridgeError, hookError } from './errors'
-import { agyBin, backendOf, codexBin, label, resolveModel, VERSION, type Backend } from './families'
+import { backendOf, label, resolveModel, VERSION, workerBin, type Backend } from './families'
 import { newInput } from './messages'
 import { AGY_READ_ONLY_ERROR, permissionArgs, readOnly, reviewPermissionMode } from './permissions'
 import { createLog, runCodex } from './process'
@@ -130,7 +130,7 @@ export function registerStep(
     // Nothing new for Codex (only harness nudges): deliver the last answer again.
     if (input || (!agent.answer && !output)) {
       const isAgy = backendOf(agent) === 'agy'
-      const bin = isAgy ? await agyBin($) : await codexBin($)
+      const bin = await workerBin($, backendOf(agent))
       const forceBypass = await $.env.get('CLAUDE_WORKER_BYPASS_PERMISSIONS') === '1'
       const mode = agent.review ? reviewPermissionMode(selected, agent.permissionMode)
         : forceBypass && !readOnly(agent.permissionMode) ? 'bypassPermissions' : agent.permissionMode

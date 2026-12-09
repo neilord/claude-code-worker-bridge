@@ -1,6 +1,7 @@
 import type { EngineInterface, ProcessRunInit } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import { checkHealth, reportHealth } from '../hooks/bridge/health'
+import { workerBin } from '../hooks/bridge/families'
 
 const HOME = '/fixture/home'
 const CONFIG = '/fixture/config'
@@ -78,6 +79,19 @@ test('Codex reports a missing CLI without attempting login', async () => {
   expect(report.problems).toEqual([expect.stringContaining('codex was not found')])
   expect(report.binary).toBe(undefined)
   expect(runs.some(({ argv }) => argv[1] === 'login')).toBe(false)
+})
+
+test('health and worker launch skip cwd and relative PATH entries without running a bare CLI', async () => {
+  for (const backend of ['codex', 'agy'] as const) {
+    const { $, runs } = fixture({ binary: false, noLogDirectory: true,
+      run: argv => argv[3] === 'worker-bridge-path'
+        ? { ...OK, stdout: `./${backend}\0bin/${backend}\0${backend}\0` } : undefined,
+    })
+    expect((await checkHealth($, backend)).problems).toEqual([expect.stringContaining(`${backend} was not found`)])
+    await expect(workerBin($, backend)).rejects.toThrow(`${backend} was not found`)
+    expect(runs.map(({ argv }) => argv[3])).toEqual(['worker-bridge-path', 'worker-bridge-path'])
+    expect(runs.every(({ argv }) => argv[0] === '/bin/sh' && argv[2]?.includes('/*)'))).toBe(true)
+  }
 })
 
 test('Codex reports a discovered CLI whose version cannot be read', async () => {

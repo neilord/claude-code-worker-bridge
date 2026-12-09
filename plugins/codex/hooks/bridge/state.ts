@@ -107,13 +107,6 @@ export async function enqueue(
   })
 }
 
-export async function prependInbox($: EngineInterface, agentId: string, pending: Delivery[]) {
-  await withInbox(agentId, async () => {
-    const inbox = await readInbox($, agentId)
-    await $.store.set(`inbox:${agentId}`, { ...inbox, pending: [...pending, ...inbox.pending] })
-  })
-}
-
 export async function drainInbox($: EngineInterface, agentId: string): Promise<string[]> {
   return withInbox(agentId, async () => {
     if (closing.has(agentId)) return []

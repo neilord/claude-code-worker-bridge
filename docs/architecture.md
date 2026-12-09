@@ -99,11 +99,11 @@ returns an error for any other server request.
 The reader stays active while the engine consumes progress so it can resolve
 `turn/steer` requests. The inbox lock serializes steering, tool ID deduplication
 and the final inbox check. Time spent waiting for that lock reduces the steer
-deadline. A definite turn-mismatch or no-active-turn rejection queues a
-follow-up. An ambiguous response surfaces a delivery warning. Accepted steers
-carry a client message ID. The bridge queues a follow-up if the turn completes
-without a `userMessage` echo for that ID. Drained follow-ups get a
-**Follow-up:** section in text answers. During schema runs the bridge queues
+deadline. An expired deadline before writing, or a definite turn-mismatch or
+no-active-turn rejection, queues a follow-up. A matching `turnId` in the
+`turn/steer` response confirms delivery. The `userMessage.clientId` echo
+drives progress and logging. An ambiguous response surfaces a delivery warning.
+Drained follow-ups get a **Follow-up:** section in text answers. During schema runs the bridge queues
 messages for a separate `turn/start` so each request carries `outputSchema`.
 
 Initialization failures, unsupported methods and process exits before a
@@ -120,14 +120,17 @@ process group. The session can exit while that process group is shutting down.
 Claude Code closes the spawned child's stdin after the initial input. Codex
 app-server and unstructured Antigravity runs use `tail -n +1 -f` to feed
 serialized NDJSON appends from a mode `0600` file in a mode `0700` directory.
-The append timeout scales with the byte count. A failed or incomplete append
+The append timeout starts at two seconds and scales with the byte count,
+independently of the caller's deadline. A failed or incomplete append
 ends the connection so later writes cannot extend a partial line. The bridge
 closes the process group and removes the file and directory on shutdown.
 
 Antigravity runs one turn for each user line. Once every sent line has a
 result, the bridge checks the inbox under the delivery lock and appends any
-pending messages. An empty inbox closes delivery and the process group as a
-normal completion. Each follow-up result gets a section in the answer. With
+pending messages. An empty inbox closes delivery and sends an EOF sentinel to
+the stdin reader so Antigravity can finish persisting the conversation. The
+bridge waits up to five seconds for exit before closing the process group.
+Each follow-up result gets a section in the answer. With
 `--json-schema`, the schema applies to the invocation's final result, so
 follow-ups use separate invocations.
 
@@ -140,16 +143,20 @@ additional workspace paths for Git.
 
 An enabled `classic.Stop` hook inspects the main session's Git worktree after
 downstream Stop hooks allow continuation. It skips follow-up stops marked
-`stop_hook_active`. Antigravity checks the engine's enabled plugin options for
-a valid Codex reviewer, so Codex takes precedence in either registration order.
+`stop_hook_active` and stops with background work in flight. Antigravity checks
+the configured Codex family against the agent types the engine reports for
+the Agent tool before giving Codex precedence.
 
-The bridge hashes the full patch before capping the review brief at 96 KiB.
-It saves successful review fingerprints in the plugin store under the session
-ID. The review runs directly through the selected CLI with a JSON schema and
-an eight-minute process timeout. Codex uses the hardened read-only exec flags.
+The bridge streams a fingerprint over the full patch while retaining at most
+96 KiB for the review brief. Binary changes contribute full blob hashes.
+Untracked files over 256 KiB contribute a path and blob hash. The bridge stores
+attempted fingerprints under the session ID. The reviewer runs through a
+cancellable process stream with a JSON schema and an eight-minute cap.
+Codex uses the hardened read-only exec flags.
 Antigravity keeps the sandbox even when the parent allows permission bypass.
-Only critical and high findings block a stop. Failures allow it and surface a
-toast where available. Review logs use the existing bridge journal.
+Valid critical and high findings block a stop with an untrusted-output label.
+The bridge logs reviewer failures, skips their fingerprints, and toasts once
+when two consecutive failures disable the gate for the session.
 
 ## State and logs
 

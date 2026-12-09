@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import { EFFORTS, VERSION } from '../families'
 import { readOnly } from '../permissions'
 import { createJournal, trackRun } from '../process'
-import { closing, messageWakes, prependInbox, type Delivery } from '../state'
+import { closing, messageWakes } from '../state'
 import { short } from '../text'
 import { progressOf } from './codex-exec'
 import { createTailInbox, InboxWriteError, TAIL_INBOX } from './tail-inbox'
@@ -24,13 +24,12 @@ const DENIED = 'Worker bridge does not grant server requests.'
 
 type RpcId = string | number
 type Pending = { resolve: (result: any) => void; reject: (error: Error) => void }
-type Steer = Delivery & { echoed: boolean }
 type Turn = {
   run: Run
   id?: string
   done: boolean
   sending: boolean
-  steers: Map<string, Steer>
+  steerEchoes: Set<string>
   interrupting?: Promise<void>
   progress: string[]
   baseline?: Usage
@@ -40,6 +39,7 @@ class RpcError extends Error {
   constructor(message: string, readonly code: number) { super(message) }
 }
 class PolicyError extends Error {}
+class RequestNotSent extends Error {}
 
 const zeroUsage = (): Usage => ({ input: 0, cached: 0, output: 0 })
 const tokens = (value: any): Usage => ({
@@ -106,10 +106,10 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
     notify()
   }
 
-  const write = (message: object, ms?: number, check?: () => void) =>
-    inbox!.append(JSON.stringify(message), ms, () => {
+  const write = (message: object, check?: () => void | Promise<void>) =>
+    inbox!.append(JSON.stringify(message), async () => {
       if (exited) throw exited
-      check?.()
+      await check?.()
     }).catch(error => {
       if (error instanceof InboxWriteError) end(error)
       throw error
@@ -119,17 +119,22 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
     if (exited) throw exited
     const id = ++sequence
     const timeout = new Error(`${method} timed out`)
+    const notSent = new RequestNotSent(`${method} expired before its inbox write`)
+    const due = await $.clock.now() + ms
     let expired = false
+    let writing = false
     let expire!: (error: Error) => void
     const deadline = new Promise<never>((_, reject) => { expire = reject })
-    const timer = $.clock.after(ms, () => { expired = true; expire(timeout) })
+    const timer = $.clock.after(ms, () => { expired = true; expire(writing ? timeout : notSent) })
     try {
       const reply = new Promise<any>((resolve, reject) => {
         requests.set(id, { resolve: result => { receive?.(result); resolve(result) }, reject })
       })
-      const written = write({ method, id, params }, ms, () => {
-        if (expired) throw timeout
+      const written = write({ method, id, params }, async () => {
+        if (await $.clock.now() >= due || expired) throw notSent
+        if (exited) throw exited
         if (stopped && method !== 'turn/interrupt') throw new Error('Codex app-server is stopping.')
+        writing = true
       })
       const [result] = await Promise.race([Promise.all([reply, written]), deadline])
       return result
@@ -201,9 +206,7 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
       const item = p.item
       if (item?.type === 'userMessage') {
         // The client ID distinguishes repeated text and duplicate item events.
-        const steer = turn.steers.get(item.clientId)
-        if (steer && !steer.echoed) {
-          steer.echoed = true
+        if (turn.steerEchoes.delete(item.clientId)) {
           show(turn, STEERED)
           await record(STEERED)
         }
@@ -260,7 +263,7 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
       return
     }
     inbox = opened
-    const argv = ['sh', '-c', PIPELINE, 'worker-bridge-app-server', inbox.path, options.bin,
+    const argv = ['/bin/sh', '-c', PIPELINE, 'worker-bridge-app-server', inbox.path, options.bin,
       `sandbox_workspace_write.network_access=${network}`]
     await record(`$ ${argv.join(' ')}\ncwd: ${cwd ?? '(session directory)'}`, true)
     if (stopped) return
@@ -310,7 +313,7 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
       await beginShutdown()
     },
     queued: () => show(current, QUEUED),
-    async send(text: string, hasPending: boolean, remainingMs: number, toolId?: string) {
+    async send(text: string, hasPending: boolean, remainingMs: number) {
       // A steer carries only input. Queue schema follow-ups so turn/start
       // sets outputSchema explicitly on every request.
       if (options.schema) return false
@@ -319,20 +322,20 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
       if (!turn?.id || turn.done || stopped || exited || hasPending || ms < 500) return false
       const id = turn.id
       const clientId = steerPrefix + (sequence + 1)
-      const steer: Steer = { text, toolId, echoed: false }
-      turn.steers.set(clientId, steer)
+      turn.steerEchoes.add(clientId)
+      let accepted = false
       turn.sending = true
       try {
         const result = await request('turn/steer', {
           threadId: thread, expectedTurnId: id, clientUserMessageId: clientId, input: textInput(text),
-        }, ms)
+        }, ms, reply => { accepted = reply?.turnId === id })
         if (result?.turnId !== id) throw new Error('Codex app-server returned a different turn ID.')
         return true
       } catch (error) {
-        turn.steers.delete(clientId)
         void record(`turn/steer: ${short(error)}`).catch(() => undefined)
-        if (steer.echoed) return true
-        if (rejectedSteer(error)) return false
+        if (accepted) return true
+        turn.steerEchoes.delete(clientId)
+        if (error instanceof RequestNotSent || rejectedSteer(error)) return false
         show(turn, STEER_UNCONFIRMED + '\n')
         return 'unconfirmed' as const
       } finally {
@@ -367,7 +370,7 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
     close,
     async *turn(prompt, note) {
       const run: Run = { thread, answer: '', usage: zeroUsage(), failure: '', stopped: false }
-      const turn: Turn = { run, done: false, sending: false, steers: new Map(), progress: [], baseline: totalUsage }
+      const turn: Turn = { run, done: false, sending: false, steerEchoes: new Set(), progress: [], baseline: totalUsage }
       current = turn
       const timer = $.clock.every(60000, () => show(turn, 'Codex still working…\n'))
       let starting = false
@@ -396,13 +399,6 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
           else if (turn.done && !turn.sending) break
           else if (exited) throw exited
           else await new Promise<void>(resolve => { wake = resolve })
-        }
-        if (turn.done && !turn.sending) {
-          const missing = [...turn.steers.values()].filter(steer => !steer.echoed)
-          if (missing.length) {
-            await prependInbox($, agentId, missing.map(({ text, toolId }) => ({ text, toolId })))
-            await record(`Queued ${missing.length} steer(s) absent from the completed Codex turn.`)
-          }
         }
       } catch (error) {
         if (!stopped && !turn.id && !(error instanceof PolicyError) &&

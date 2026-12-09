@@ -2,6 +2,7 @@ import { expect, test, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { agentRegistrations } from '../hooks/bridge/index'
+import { AGY_EOF } from '../hooks/bridge/backends/agy-stream'
 import { REVIEW_SCHEMA } from '../hooks/bridge/schema'
 
 // A trimmed real `agy --output-format stream-json` run: init, a tool step, the result.
@@ -31,9 +32,11 @@ function host(
     settings?: object
     onRun?: (argv: readonly string[]) => { exitCode: number; stdout: string; stderr: string } | undefined
     turns?: (signal: AbortSignal) => AsyncGenerator<string, void>
+    waitForEof?: boolean
+    hangAfterEof?: boolean
   },
 ) {
-  mock.clock(on)
+  const clock = mock.clock(on)
   const store = new Map<string, unknown>()
   const runs: { argv: readonly string[]; input?: string; cwd?: string }[] = []
   const writes = new Map<string, string>()
@@ -42,6 +45,7 @@ function host(
   const inboxes = new Set<string>()
   const lifecycle: string[] = []
   let count = 0
+  let eofWrites = 0
   on('store.get', ($, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', ($, e) => (store.set(e.key, e.value), { value: undefined }) as never)
   const env = {
@@ -53,7 +57,7 @@ function host(
   on('session.cwd', () => ({ value: '/src/repo' }) as never)
   on('fs.write', ($, e) => (writes.set(e.path, e.text), { value: undefined }) as never)
   const settingsPath = '/home/me/.gemini/antigravity-cli/settings.json'
-  on('fs.exists', ($, e) => ({ value: e.path === settingsPath && opts?.settings !== undefined }) as never)
+  on('fs.exists', ($, e) => ({ value: e.path === '/home/me/.local/bin/agy' || (e.path === settingsPath && opts?.settings !== undefined) }) as never)
   on('fs.read', ($, e, next) => e.path === settingsPath && opts?.settings ? { value: JSON.stringify(opts.settings) } : next(e))
   on('process.run', ($, e) => {
     const { argv } = e
@@ -70,6 +74,11 @@ function host(
     if (argv[3] === 'worker-bridge-agy-write') {
       expect(inboxes.has(argv[4]!)).toBe(true)
       expect(argv[2]).toContain('cat >> "$1"')
+      if (e.init?.stdin === AGY_EOF + '\n') {
+        eofWrites++
+        if (opts?.waitForEof) lifecycle.push('eof sent')
+        return result()
+      }
       appends.push(e.init?.stdin ?? '')
       appendTimeouts.push(e.init?.timeoutMs ?? 0)
       expect(argv[5]).toBe(String(new TextEncoder().encode(e.init?.stdin ?? '').length))
@@ -91,6 +100,7 @@ function host(
   on('agent.spawn', () => ({ model: 'inherit', agentId: 'agent-1' }))
   on('process.spawn', async function* ($, e, next) {
     runs.push({ argv: e.argv, input: e.input, cwd: e.cwd })
+    const startingEofWrites = eofWrites
     if (e.argv[3] === 'worker-bridge-agy') {
       expect(inboxes.has(e.argv[4]!)).toBe(true)
       expect(e.input).toBeUndefined()
@@ -99,12 +109,22 @@ function host(
     try {
       yield { stream: 'stdout' as const, text: stream('conv-9', `answer ${runs.length}`) }
       if (opts?.turns) for await (const text of opts.turns(next.signal)) yield { stream: 'stdout' as const, text }
+      if (e.argv[3] === 'worker-bridge-agy') {
+        expect(eofWrites).toBe(startingEofWrites + 1)
+        if (opts?.waitForEof) {
+          expect(e.argv[2]).toContain(AGY_EOF)
+          if (opts.hangAfterEof)
+            await new Promise<void>(resolve => next.signal.addEventListener('abort', resolve, { once: true }))
+          lifecycle.push('turn persisted on EOF')
+          yield { stream: 'stdout', text: 'worker-bridge agy exit 0\n' }
+        }
+      }
       return { value: { code: 0, signal: null } } as never
     } finally {
       lifecycle.push('closed')
     }
   })
-  return { runs, writes, appends, appendTimeouts, inboxes, lifecycle, store }
+  return { clock, runs, writes, appends, appendTimeouts, inboxes, lifecycle, store }
 }
 
 function promptOf(input?: string): string {
@@ -162,6 +182,26 @@ const resultLine = (response: string, input: number, cached: number, output: num
   JSON.stringify({ event: 'result', result: {
     status: 'SUCCESS', response, usage: { input_tokens: input, cache_read_tokens: cached, output_tokens: output, thinking_tokens: 3 },
   } }) + '\n'
+
+test('normal Antigravity completion sends EOF and observes the exit before cleanup', async ($, on) => {
+  const h = host(on, [{ role: 'user', text: 'Initial.' }], AGY_STREAM, { waitForEof: true })
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Initial.' } as never)
+  expect((await step($, 0)).result.answer).toBe('answer 1')
+  expect(h.lifecycle).toEqual(['eof sent', 'turn persisted on EOF', 'closed', 'rm', 'rmdir'])
+})
+
+test('Antigravity closes a worker that stays alive five seconds after EOF', async ($, on) => {
+  const h = host(on, [{ role: 'user', text: 'Initial.' }], AGY_STREAM, { waitForEof: true, hangAfterEof: true })
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Initial.' } as never)
+  const result = step($, 0)
+  await h.clock.settle()
+  expect(h.lifecycle).toEqual(['eof sent'])
+  await h.clock.advance(4999)
+  expect(h.lifecycle).toEqual(['eof sent'])
+  await h.clock.advance(1)
+  expect((await result).result.answer).toBe('answer 1')
+  expect(h.inboxes.size).toBe(0)
+})
 
 test('SendMessage and receive queue separate Antigravity turns in one process and count cumulative usage once', async ($, on) => {
   const h = host(on, [{ role: 'user', text: 'Initial.' }], AGY_STREAM, {
@@ -365,7 +405,7 @@ test('agy retains configured restrictions and journals the launched binary versi
     ask: ['command(git push)'],
     deny: ['unsandboxed(*)', 'command(sudo)'],
   })
-  expect(writes.get(log)).toContain('agy binary: agy; version: 1.5.27')
+  expect(writes.get(log)).toContain('agy binary: /home/me/.local/bin/agy; version: 1.5.27')
 })
 
 test('the legacy bypass applies outside plan mode', async ($, on) => {

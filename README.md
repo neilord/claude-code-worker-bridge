@@ -252,12 +252,15 @@ is `""` (off). For example, enable `codex:sol` as the reviewer:
 printf '%s\n' '{"reviewGate":"sol"}' | claude plugin configure codex@worker-bridge --values-stdin
 ```
 
-The reviewer receives a bounded Git patch including non-ignored untracked
-files. Critical or high findings send Claude back to fix them or explain why
-they are false positives. Codex takes precedence when both plugins have an
-enabled reviewer. Codex reviews read-only. Antigravity reviews only in writable
-parent modes, using its terminal sandbox. Choose `agy:neon` for a review by a
-different model family from Claude.
+The gate waits for background tasks to finish before reviewing a bounded Git
+patch. Untracked files over 256 KiB are listed by path and blob hash. Critical
+or high findings send Claude back to verify and address them. If a review fails,
+Claude can stop and the same changes are skipped on later stops. After two
+consecutive failures, the gate is disabled for the rest of the session.
+
+Codex takes precedence when both plugins have an enabled reviewer. Codex reviews
+read-only. Antigravity reviews only in writable parent modes, using its terminal
+sandbox. Choose `agy:neon` for a review by a different model family from Claude.
 
 ### Structured output and worker reviews
 
@@ -269,8 +272,8 @@ instruction based on the brief. Include the expected fields and types in
 the brief when using this fallback.
 
 For CLI schema enforcement from the first step, put `Worker output schema: {json}`
-on the first line of an Agent or Workflow brief. Use a single-line JSON schema
-with an object root. The bridge strips the header and passes the schema to
+at the start of an Agent or Workflow brief. Leading whitespace is allowed.
+Use a single-line JSON schema with an object root. The bridge strips the header and passes the schema to
 the CLI. An ordinary Agent returns the object as compact JSON text, including
 when Claude Code requests `SubagentHandback`. A typed Workflow receives the
 object through `StructuredOutput`.
@@ -302,9 +305,10 @@ security bugs with a concrete failure scenario for each finding. Use
 `Worker review: adversarial` to challenge the approach, design choices,
 assumptions and tradeoffs under real conditions. Put the scope, base ref,
 files and focus in the rest of the brief. Reviews return a `verdict` and
-`findings` with `severity`, `file`, `line`, `title` and `body`. To choose a
-different schema, put `Worker output schema: {json}` immediately after the
-review header.
+`findings` with `severity`, `file`, `line`, `title` and `body`. Use line `0`
+for file-level findings. To choose a different schema, put
+`Worker output schema: {json}` after the review header, with optional blank lines
+between them.
 
 Codex reviews use hardened read-only exec regardless of the parent mode.
 Antigravity refuses reviews in read-only parent modes. In writable modes it
@@ -338,8 +342,8 @@ the edit ban is instructional. Review permissions carry over to follow-ups.
   marketplace plugin of the same name. Remove the old one from your account.
 - The bridge looks for each worker binary in `~/.local/bin`,
   `/opt/homebrew/bin`, `/usr/local/bin`, and `~/.npm-global/bin` before
-  searching `PATH`. Verify the CLI is visible from the environment that
-  launches Claude Code.
+  searching absolute directories on `PATH`. Verify the CLI is visible from the
+  environment that launches Claude Code.
 - Look for `codex-bridge-*.log` or `agy-bridge-*.log` in `worker-bridge-logs/`
   under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. Logs can include task content and
   tool output. The bridge prunes files older than seven days when it creates a log.

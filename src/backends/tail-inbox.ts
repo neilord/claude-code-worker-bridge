@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-export const TAIL_INBOX = 'tail -n +1 -f "$1" | {'
+export const TAIL_INBOX = '/usr/bin/tail -n +1 -f "$1" | {'
 
 export class InboxWriteError extends Error {}
 
@@ -20,12 +20,12 @@ export async function createTailInbox($: EngineInterface, parent: string | undef
   let writeFailure: InboxWriteError | undefined
   return {
     path,
-    append(line: string, deadlineMs = Infinity, check?: () => void) {
+    append(line: string, check?: () => void | Promise<void>) {
       const stdin = line.trimEnd() + '\n'
       const bytes = new TextEncoder().encode(stdin).length
-      const timeoutMs = Math.min(2000 + Math.ceil(bytes / 1024) * 2, 600000, deadlineMs)
+      const timeoutMs = Math.min(2000 + Math.ceil(bytes / 1024) * 2, 600000)
       const written = writes.then(async () => {
-        check?.()
+        await check?.()
         if (writeFailure) throw writeFailure
         if (closed) throw new Error(`The ${label} inbox is closed.`)
         try {

@@ -1,5 +1,5 @@
 import type { EngineInterface, ProcessRunInit } from 'claude-code'
-import { agentRegistrations, agyBin, codexBin, resolveModel, VERSION, type Backend, binDirs } from './families'
+import { absolutePathCopies, agentRegistrations, binDirs, catalogModel, PATH_COPIES, VERSION, type Backend } from './families'
 
 const TIMEOUT_MS = 3000
 const LEGACY_MARKETPLACE = 'codex-subagents'
@@ -36,17 +36,6 @@ function runner($: EngineInterface, timeoutMs: number) {
 
 type Run = ReturnType<typeof runner>
 
-const PATH_COPIES = [
-  'rest=${PATH-}',
-  'while :; do',
-  '  dir=${rest%%:*}',
-  '  case "$dir" in /*) ;; *) dir="$PWD/${dir:-.}";; esac',
-  '  path="${dir%/}/$1"',
-  '  if [ -f "$path" ] && [ -x "$path" ]; then printf "%s\\000" "$path"; fi',
-  '  case "$rest" in *:*) rest=${rest#*:};; *) break;; esac',
-  'done',
-].join('\n')
-
 function installedVersion(stdout: string, stderr: string) {
   return `${stdout}\n${stderr}`.match(/\b\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?/)?.[0]
 }
@@ -54,32 +43,26 @@ function installedVersion(stdout: string, stderr: string) {
 async function checkCli($: EngineInterface, report: HealthReport, home: string | undefined, run: Run) {
   const { backend, timeoutMs, problems } = report
   const candidates = binDirs(home).map(dir => `${dir}/${backend}`)
-  const [selected, pathResult, ...present] = await Promise.all([
-    probe($, timeoutMs, () => backend === 'codex' ? codexBin($) : agyBin($)),
-    run(['sh', '-c', PATH_COPIES, 'worker-bridge-path', backend]),
+  const [pathResult, ...present] = await Promise.all([
+    run(['/bin/sh', '-c', PATH_COPIES, 'worker-bridge-path', backend]),
     ...candidates.map(path => probe($, timeoutMs, () => $.fs.exists(path))),
   ] as const)
-  if (pathResult?.exitCode !== 0 || present.includes(undefined))
+  const pathReadable = pathResult?.exitCode === 0 && !pathResult.isStdoutTruncated
+  if (!pathReadable || present.includes(undefined))
     problems.push(`Could not inspect all ${backend} locations. Check the Claude session's PATH and filesystem access.`)
-  if (!selected) {
-    problems.push(`Could not resolve the bridge's ${backend} binary. Check that Claude can access its install directory.`)
+  const onPath = pathReadable ? absolutePathCopies(pathResult.stdout) : []
+  const paths = [...new Set([...candidates.filter((_, i) => present[i]), ...onPath])]
+  const primary = paths[0]
+  if (!primary) {
+    problems.push(`${backend} was not found. Install the CLI and restart Claude Code with it on PATH.`)
     return
   }
-
-  const onPath = pathResult?.exitCode === 0 ? pathResult.stdout.split('\0').filter(Boolean) : []
-  const primary = selected === backend ? onPath[0] ?? selected : selected
-  const paths = [...new Set([primary, ...candidates.filter((_, i) => present[i]), ...onPath])]
   report.copies = await Promise.all(paths.map(async path => {
     const version = await run([path, '--version'])
     return { path, version: version?.exitCode === 0 ? installedVersion(version.stdout, version.stderr) : undefined }
   }))
   const version = report.copies[0]?.version
   const display = (path: string) => home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
-  if (primary === backend && !version) {
-    report.copies = report.copies.filter(copy => copy.path !== backend)
-    problems.push(`${backend} was not found. Install the CLI and restart Claude Code with it on PATH.`)
-    return
-  }
   report.binary = primary
   for (const copy of report.copies) {
     if (!copy.version) problems.push(`Could not read the version of ${display(copy.path)}. Run it with --version or reinstall it.`)
@@ -110,21 +93,9 @@ async function checkCli($: EngineInterface, report: HealthReport, home: string |
 
   const models = await probe($, timeoutMs, async () => {
     if (catalog?.exitCode !== 0) return undefined
-    const parsed: { models?: ({ slug?: string; visibility?: string } | null)[] } | null = JSON.parse(catalog.stdout)
+    const parsed: Parameters<typeof catalogModel>[0] | null = JSON.parse(catalog.stdout)
     if (!Array.isArray(parsed?.models)) return undefined
-    const visible = new Set(parsed.models.flatMap(model =>
-      typeof model?.slug === 'string' && model.visibility !== 'hide' ? [model.slug] : []))
-    const catalogEngine = {
-      env: { get: async () => home },
-      fs: { exists: async () => false, read: async () => { throw new Error('Health uses the live catalog only') } },
-      process: { run: async () => catalog },
-    } as unknown as EngineInterface
-    const missing: string[] = []
-    for (const { name } of agentRegistrations('codex')) {
-      const model = await resolveModel(catalogEngine, name, 'codex')
-      if (!model || !visible.has(model)) missing.push(name)
-    }
-    return missing
+    return agentRegistrations('codex').map(({ name }) => name).filter(name => !catalogModel(parsed, name))
   })
   if (!models) problems.push('Codex did not return its model catalog. Retry codex debug models after updating or signing in.')
   else for (const name of models) problems.push(`The Codex catalog has no visible model for codex:${name}. Update Codex and check model access.`)
@@ -157,7 +128,7 @@ async function checkLogDirectory($: EngineInterface, directory: string, timeoutM
   if (entry === null) return undefined
   if (!entry) return `Could not inspect ${directory}. Check access to the bridge log directory.`
   if (entry.isLink || entry.kind !== 'dir') return `Replace ${directory} with a private directory with mode 0700.`
-  const mode = await run(['sh', '-c', DIRECTORY_MODE, 'worker-bridge-mode', directory])
+  const mode = await run(['/bin/sh', '-c', DIRECTORY_MODE, 'worker-bridge-mode', directory])
   if (mode?.exitCode !== 0) return `Could not check permissions on ${directory}. Verify it has mode 0700.`
   if (mode.stdout.trim() !== '700') return `Set mode 0700 on the bridge log directory ${directory}.`
 }
@@ -209,7 +180,7 @@ export async function reportHealth($: EngineInterface, report: HealthReport): Pr
   let location = 'Could not write a bridge health log.'
   if (logDirectory) {
     const prefix = `${backend}-bridge-health`
-    const result = await runner($, timeoutMs)(['sh', '-c', WRITE_LOG, 'worker-bridge-health', logDirectory, prefix,
+    const result = await runner($, timeoutMs)(['/bin/sh', '-c', WRITE_LOG, 'worker-bridge-health', logDirectory, prefix,
       [`Worker bridge ${VERSION} health check`, ...lines].join('\n')])
     const path = result?.stdout.trim()
     if (result?.exitCode === 0 && path?.startsWith(`${logDirectory}/${prefix}.`) && path.endsWith('.log'))

@@ -65,9 +65,9 @@ export const label = (agent: { backend?: Backend }) => (backendOf(agent) === 'ag
 
 // Share the in-flight request and cache a successful catalog per process.
 let agyCatalog: Promise<string[]> | undefined
-async function resolveAgyModel($: EngineInterface, family: string, effort?: string): Promise<string> {
+async function resolveAgyModel($: EngineInterface, family: string, effort?: string, bin?: string): Promise<string> {
   const fallback = AGY_FAMILIES[family]!.fallback
-  agyCatalog ??= agyBin($).then(async bin => {
+  agyCatalog ??= (bin ? Promise.resolve(bin) : workerBin($, 'agy')).then(async bin => {
     const result = await $.process.run([bin, 'models'])
     if (result.exitCode !== 0) return []
     return result.stdout.split('\n').map(line => line.trim().split(/\s/)[0] ?? '').filter(Boolean)
@@ -92,60 +92,78 @@ async function resolveAgyModel($: EngineInterface, family: string, effort?: stri
   return slugs.includes(`${prefix}-${want}`) ? `${prefix}-${want}` : slugs.find(m => m.endsWith('-high')) ?? slugs[0] ?? `${prefix}-${want}`
 }
 
-export async function resolveModel($: EngineInterface, family: string, backend: Backend = 'codex', effort?: string): Promise<string | undefined> {
-  if (backend === 'agy') return resolveAgyModel($, family, effort)
-  const f = FAMILIES[family]
-  if (!f) return undefined
-  type Catalog = { models?: { slug: string; visibility?: string }[] }
-  // The cache is only refreshed once Codex runs (and Codex Desktop writes it
-  // too), so the first run after a release would read a stale list: ask the
-  // CLI, which refreshes it first, and fall back to the cache as it stands.
-  const catalogs: (() => Promise<Catalog>)[] = [
-    async () => {
-      const r = await $.process.run([await codexBin($), 'debug', 'models'])
-      if (r.exitCode !== 0) throw new Error(r.stderr)
-      return JSON.parse(r.stdout)
-    },
-    async () => JSON.parse(await $.fs.read(`${await $.env.get('HOME')}/.codex/models_cache.json`)),
-  ]
+type Catalog = { models?: { slug: string; visibility?: string }[] }
+
+export function catalogModel(catalog: Catalog, family: string): string | undefined {
   const version = (slug: string) => (slug.split('-')[1] ?? '0').split('.').map(Number)
   const newer = (a: number[], b: number[]) => {
     for (let i = 0; i < Math.max(a.length, b.length); i++)
       if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
     return false
   }
+  let best: string | undefined
+  for (const m of catalog.models ?? []) {
+    if (typeof m?.slug !== 'string' || m.visibility === 'hide' || !new RegExp(`^gpt-[\\d.]+-${family}$`).test(m.slug)) continue
+    if (!best || newer(version(m.slug), version(best))) best = m.slug
+  }
+  return best
+}
+
+export async function resolveModel($: EngineInterface, family: string, backend: Backend = 'codex', effort?: string, bin?: string): Promise<string | undefined> {
+  if (backend === 'agy') return resolveAgyModel($, family, effort, bin)
+  const f = FAMILIES[family]
+  if (!f) return undefined
+  // The cache is only refreshed once Codex runs (and Codex Desktop writes it
+  // too), so the first run after a release would read a stale list: ask the
+  // CLI, which refreshes it first, and fall back to the cache as it stands.
+  const catalogs: (() => Promise<Catalog>)[] = [
+    async () => {
+      const executable = bin ?? await workerBin($, 'codex')
+      const r = await $.process.run([executable, 'debug', 'models'])
+      if (r.exitCode !== 0) throw new Error(r.stderr)
+      return JSON.parse(r.stdout)
+    },
+    async () => JSON.parse(await $.fs.read(`${await $.env.get('HOME')}/.codex/models_cache.json`)),
+  ]
   for (const catalog of catalogs) {
-    let best: string | undefined
     try {
-      for (const m of (await catalog()).models ?? []) {
-        if (m.visibility === 'hide' || !new RegExp(`^gpt-[\\d.]+-${family}$`).test(m.slug)) continue
-        if (!best || newer(version(m.slug), version(best))) best = m.slug
-      }
+      const best = catalogModel(await catalog(), family)
+      if (best) return best
     } catch {}
-    if (best) return best
   }
   return f.fallback
 }
 
-// The codex binary. A session started over SSH may run without the login
-// shell's PATH, so look in the usual install places before trusting PATH.
 // Where the bridge looks for worker CLIs before PATH, in order.
-export const binDirs = (home: string | undefined) => [`${home}/.local/bin`, '/opt/homebrew/bin', '/usr/local/bin', `${home}/.npm-global/bin`]
+export const binDirs = (home: string | undefined) =>
+  [home && `${home}/.local/bin`, '/opt/homebrew/bin', '/usr/local/bin', home && `${home}/.npm-global/bin`]
+    .filter((dir): dir is string => Boolean(dir?.startsWith('/')))
 
-export async function codexBin($: EngineInterface): Promise<string> {
-  const home = await $.env.get('HOME')
-  for (const dir of binDirs(home))
-    if (await $.fs.exists(`${dir}/codex`).catch(() => false)) return `${dir}/codex`
-  return 'codex'
+export const PATH_COPIES = [
+  'rest=${PATH-}',
+  'while :; do',
+  '  dir=${rest%%:*}',
+  '  case "$dir" in',
+  '    /*) path="${dir%/}/$1"; if [ -f "$path" ] && [ -x "$path" ]; then printf "%s\\000" "$path"; fi;;',
+  '  esac',
+  '  case "$rest" in *:*) rest=${rest#*:};; *) break;; esac',
+  'done',
+].join('\n')
+
+export function absolutePathCopies(stdout: string) {
+  return stdout.split('\0').filter(path => path.startsWith('/'))
 }
 
-export async function agyBin($: EngineInterface): Promise<string> {
+export async function workerBin($: EngineInterface, backend: Backend): Promise<string> {
   const home = await $.env.get('HOME')
-  for (const dir of binDirs(home))
-    if (await $.fs.exists(`${dir}/agy`).catch(() => false)) return `${dir}/agy`
-  const lookup = await $.process.run(['sh', '-c', 'command -v agy'], { timeoutMs: 2000 }).catch(() => undefined)
-  const path = lookup?.stdout.trim()
-  return lookup?.exitCode === 0 && path?.startsWith('/') ? path : 'agy'
+  for (const dir of binDirs(home)) {
+    const path = `${dir}/${backend}`
+    if (await $.fs.exists(path).catch(() => false)) return path
+  }
+  const lookup = await $.process.run(['/bin/sh', '-c', PATH_COPIES, 'worker-bridge-path', backend], { timeoutMs: 2000 }).catch(() => undefined)
+  const path = lookup?.exitCode === 0 && !lookup.isStdoutTruncated ? absolutePathCopies(lookup.stdout)[0] : undefined
+  if (!path) throw new Error(`${backend} was not found. Install the CLI and restart Claude Code with its absolute directory on PATH.`)
+  return path
 }
 
 // The engine prefixes the declared plugin name to each registered family.

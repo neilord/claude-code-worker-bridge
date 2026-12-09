@@ -1,11 +1,12 @@
 import { short } from '../text'
-import { TAIL_INBOX } from './tail-inbox'
 import type { WorkerTransport } from './types'
 
 export const AGY_QUEUED = 'Queued for the next Antigravity turn in the same session.'
 export const AGY_EXIT = 'worker-bridge agy exit '
+export const AGY_EOF = 'worker-bridge agy eof'
 const PIPELINE = [
-  TAIL_INBOX,
+  // The sentinel closes agy's stdin. The bridge reaps the idle tail after agy exits.
+  `/usr/bin/tail -n +1 -f "$1" | /usr/bin/awk '$0 == "${AGY_EOF}" { exit } { print; fflush() }' | {`,
   'shift',
   '(exec "$@")',
   // Report agy's exit even if the shell is still waiting for tail.
@@ -14,7 +15,7 @@ const PIPELINE = [
 ].join('\n')
 
 export const agyInboxCommand = (path: string, argv: string[]) =>
-  ['sh', '-c', PIPELINE, 'worker-bridge-agy', path, ...argv]
+  ['/bin/sh', '-c', PIPELINE, 'worker-bridge-agy', path, ...argv]
 
 export const agyUserLine = (text: string) =>
   JSON.stringify({ event: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n'

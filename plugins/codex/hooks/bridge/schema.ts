@@ -22,7 +22,7 @@ export const REVIEW_SCHEMA = {
         properties: {
           severity: { type: 'string', enum: SEVERITIES },
           file: { type: 'string' },
-          line: { type: 'integer', minimum: 1 },
+          line: { type: 'integer', minimum: 0 },
           title: { type: 'string' },
           body: { type: 'string' },
         },
@@ -141,16 +141,21 @@ export function omitOptionalNulls(root: Schema, result: Schema): Schema {
   return visit(result, root) as Schema
 }
 
-export const hasWorkerHeader = (prompt: string) => prompt.startsWith(SCHEMA_PREFIX) || prompt.startsWith(REVIEW_PREFIX)
+export function hasWorkerHeader(prompt: string) {
+  const header = prompt.trimStart()
+  return header.startsWith(SCHEMA_PREFIX) || header.startsWith(REVIEW_PREFIX)
+}
 
 export function workerPrompt(backend: Backend, prompt: string): { prompt: string; review?: Review; outputSchema?: string; originalSchema?: Schema } {
+  if (!hasWorkerHeader(prompt)) return { prompt }
+  prompt = prompt.trimStart()
   let review: Review | undefined
   if (prompt.startsWith(REVIEW_PREFIX)) {
     const newline = prompt.indexOf('\n')
     const mode = prompt.slice(REVIEW_PREFIX.length, newline < 0 ? undefined : newline).trim()
     if (mode !== 'standard' && mode !== 'adversarial') throw new Error('Worker review must be standard or adversarial.')
     review = mode
-    prompt = newline < 0 ? '' : prompt.slice(newline + 1)
+    prompt = newline < 0 ? '' : prompt.slice(newline + 1).trimStart()
   }
   let schema: Schema | undefined = review ? REVIEW_SCHEMA : undefined
   if (prompt.startsWith(SCHEMA_PREFIX)) {

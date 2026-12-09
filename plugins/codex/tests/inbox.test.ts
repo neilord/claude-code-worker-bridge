@@ -20,7 +20,7 @@ function host(on: On, rows: Row[], hold = false, check?: (e: any, store: Map<str
     }),
   }) as never)
   on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }) as never)
-  on('fs.exists', () => ({ value: false }) as never)
+  on('fs.exists', ($, e) => ({ value: e.path === '/home/me/.local/bin/codex' }) as never)
   on('fs.write', ($, e) => (logs.push(e.text), { value: undefined }) as never)
   on('session.receive', ($, e) => { deliveries.push(e); return { text: e.text } })
   on('session.messages', ($, e) => ({ value: e.as === 'api' ? api : rows.map(r => ({ ...r, toolUses: [] })) }) as never)

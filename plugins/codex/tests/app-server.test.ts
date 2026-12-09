@@ -23,6 +23,7 @@ type FixtureOptions = {
   wrongPolicy?: 'sandbox' | 'network' | 'approval'
   finishOnInterrupt?: boolean
   holdExit?: boolean
+  deadlineLag?: Record<string, number>
 }
 
 function gate() {
@@ -62,13 +63,21 @@ function host(on: On, options: FixtureOptions = {}) {
     wake?.()
   }
   on('store.get', ($, e) => ({ value: store.get(e.key) }) as never)
-  on('store.set', ($, e) => (store.set(e.key, e.value), { value: undefined }) as never)
+  on('store.set', async ($, e) => {
+    const before = store.get(e.key)
+    const after = e.value as { toolIds?: string[] }
+    const id = after.toolIds?.at(-1)
+    if (id && !before?.toolIds?.includes(id) && options.deadlineLag?.[id])
+      await clock.advance(options.deadlineLag[id]!)
+    store.set(e.key, e.value)
+    return { value: undefined }
+  })
   on('session.cwd', () => ({ value: cwd }))
   on('agent.spawn', () => ({ agentId: 'app-agent', model: 'inherit' }))
   on('session.messages', ($, e) => ({ value: e.as === 'api'
     ? rows.map(r => ({ role: r.role, content: [{ type: 'text', text: r.text }] }))
     : rows.map(r => ({ ...r, toolUses: [] })) }) as never)
-  on('fs.exists', ($, e) => ({ value: e.path === worktree }))
+  on('fs.exists', ($, e) => ({ value: e.path === '/fixture/home/.local/bin/codex' || e.path === worktree }))
   on('fs.write', ($, e) => {
     expect(e.path.endsWith('.log')).toBe(true)
     logs.push(e.text)
@@ -330,21 +339,36 @@ for (const mismatch of [false, true]) {
   })
 }
 
-test('an accepted steer missing its client-ID echo becomes one follow-up', async ($, on) => {
+test('a matching steer reply with no clientId echo is delivered once', async ($, on) => {
   const h = host(on, { hold: true, noEcho: true })
   await spawn($, 'default')
   const stream = turn($)
   await stream.next()
   const message = { tool: 'SendMessage', to: 'app-agent', message: 'Boundary steer.', tool_use_id: 'boundary' } as never
-  await $.tool.call(message)
-  await $.tool.call(message)
+  expect((await $.tool.call(message)).result).toMatchObject({ message: 'Steered the running Codex turn.' })
+  expect((await $.tool.call(message)).result).toMatchObject({ message: 'Message already delivered.' })
   h.finish()
   const { progress, result } = await drain(stream)
   expect(h.writes.filter(m => m.method === 'turn/steer')).toHaveLength(1)
   expect(h.writes.filter(m => m.method === 'turn/start').map(m => m.params.input[0].text))
-    .toEqual(['Initial fixture task.', 'Boundary steer.'])
+    .toEqual(['Initial fixture task.'])
   expect(progress).not.toContain('Steered the running Codex turn.\n')
-  expect(result.answer).toContain('**Follow-up:** Boundary steer.\n\nanswer 2')
+  expect(result.answer).toBe('answer 1')
+})
+
+test('a short steer budget leaves the append at least two seconds and an expired delivery queues', async ($, on) => {
+  const h = host(on, { hold: true, deadlineLag: { short: 8300, expired: 10000 } })
+  await spawn($, 'default')
+  const stream = turn($)
+  await stream.next()
+  const send = async (id: string, message: string) =>
+    (await $.tool.call({ tool: 'SendMessage', to: 'app-agent', message, tool_use_id: id } as never)).result
+  expect(await send('short', 'Short budget.')).toMatchObject({ message: 'Steered the running Codex turn.' })
+  expect(h.appends.find(a => a.message.method === 'turn/steer')?.timeoutMs).toBeGreaterThanOrEqual(2000)
+  expect(await send('expired', 'Expired.')).toMatchObject({ message: 'Message queued in the running worker inbox.' })
+  expect(h.appends.filter(a => a.message.method === 'turn/steer')).toHaveLength(1)
+  h.finish()
+  expect((await drain(stream)).result.answer).toContain('**Follow-up:** Expired.')
 })
 
 test('a no-active-turn RPC error queues a steer exactly once', async ($, on) => {

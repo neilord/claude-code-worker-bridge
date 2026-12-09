@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import { AGY_EXIT, AGY_QUEUED, agyInboxCommand, agyUserLine } from './backends/agy-stream'
+import { AGY_EOF, AGY_EXIT, AGY_QUEUED, agyInboxCommand, agyUserLine } from './backends/agy-stream'
 import { transports } from './backends/index'
 import { createTailInbox } from './backends/tail-inbox'
 import type { Run, StreamContext } from './backends/types'
@@ -9,6 +9,8 @@ import { followUpAnswer, short } from './text'
 import { externalGitMetadata } from './worktree'
 
 const activeRuns = new Set<() => Promise<void>>()
+const AGY_CLOSE_GRACE_MS = 5000
+class AgyDeliveryExpired extends Error {}
 
 export function trackRun(stop: () => Promise<void>) {
   activeRuns.add(stop)
@@ -98,10 +100,14 @@ export async function* runCodex(
   let appendError: unknown
   let agyExited = false
   let completed = false
-  const append = async (text: string, deadlineMs?: number) => {
-    signal.throwIfAborted()
-    followUps.push(text)
-    await inbox!.append(agyUserLine(text), deadlineMs)
+  let closeTimer: ReturnType<EngineInterface['clock']['after']> | undefined
+  let closeExpired = false
+  const append = async (text: string, due = Infinity) => {
+    await inbox!.append(agyUserLine(text), async () => {
+      if (due !== Infinity && await $.clock.now() >= due) throw new AgyDeliveryExpired()
+      signal.throwIfAborted()
+      followUps.push(text)
+    })
     agyQueued = true
     notify()
   }
@@ -122,7 +128,9 @@ export async function* runCodex(
     queued: messageWake,
     send: queueAgyTurns ? async (text: string, hasPending: boolean, remainingMs: number) => {
       if (!child || hasPending || signal.aborted || agyExited || appendError || remainingMs < 1500) return false
-      try { await append(text, remainingMs - 1000) } catch (error) {
+      const due = remainingMs === Infinity ? Infinity : await $.clock.now() + remainingMs - 1000
+      try { await append(text, due) } catch (error) {
+        if (error instanceof AgyDeliveryExpired) return false
         // The write may have reached agy. End the run rather than replay it.
         appendError = error
         notify()
@@ -179,6 +187,11 @@ export async function* runCodex(
     }
     if (!signal.aborted) read()
     while (!signal.aborted) {
+      if (closeExpired) {
+        await record('Antigravity did not exit within 5 seconds of EOF; closing the process group.', true)
+        exit = 0
+        break
+      }
       if (appendError) throw appendError
       if (readError) throw readError
       if (agyQueued) {
@@ -230,12 +243,12 @@ export async function* runCodex(
         }
       }
       if (agyExited) break
-      if (queueAgyTurns && agentId && answers.length === followUps.length + 1) {
+      if (!completed && queueAgyTurns && agentId && answers.length === followUps.length + 1) {
         completed = await flushInbox($, agentId, signal, () =>
           !appendError && answers.length === followUps.length + 1, stream.failed ? undefined : append)
         if (completed) {
-          exit = 0
-          break
+          closeTimer = $.clock.after(AGY_CLOSE_GRACE_MS, () => { closeExpired = true; notify() })
+          await inbox!.append(AGY_EOF)
         }
       }
       if (!signal.aborted && !appendError) read()
@@ -246,6 +259,7 @@ export async function* runCodex(
   } finally {
     if (agentId && messageWakes.get(agentId) === delivery) messageWakes.delete(agentId)
     timer.cancel()
+    closeTimer?.cancel()
     signal.removeEventListener('abort', notify)
     run.stopped = signal.aborted || endedBySignal || (!queueAgyTurns && !finished)
     // Closing the native stream terminates the child. An in-flight read is

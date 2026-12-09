@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { ConfigRow, On, ProcessRunInit } from 'claude-code'
+import type { ConfigRow, On, ProcessSpawnRequest } from 'claude-code'
 
 const STOP = { cwd: '/fixture/repo', session_id: 'session-review', stop_hook_active: false, permission_mode: 'default' }
 const SCHEMA = '/tmp/worker-bridge-review-schema.fixture'
@@ -15,12 +15,15 @@ function host(on: On) {
   mock.clock(on)
   mock.store(on)
   mock.env(on, { HOME: '/fixture/home' })
-  const state = { fingerprint: 'a'.repeat(40), options: [] as ConfigRow[] }
-  const reviews: { argv: readonly string[]; init?: ProcessRunInit }[] = []
+  const state = { fingerprint: 'a'.repeat(40), options: [] as ConfigRow[], registered: [] as string[] }
+  const reviews: ProcessSpawnRequest[] = []
   const logs: string[] = []
   const writes = new Map<string, string>()
   const result = (stdout = '') => ({ value: { stdout, exitCode: 0, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
   on('config.list', () => ({ value: state.options }))
+  on('session.usage', () => ({ value: { context: { breakdown: {
+    agents: state.registered.map(agentType => ({ agentType, source: 'plugin', tokens: 1 })),
+  } } } }) as never)
   on('fs.exists', ($, e) => ({ value: e.path.endsWith('/agy') }))
   on('fs.write', ($, e) => {
     writes.set(e.path, e.text)
@@ -28,22 +31,23 @@ function host(on: On) {
     return { value: undefined }
   })
   on('process.run', ($, e) => {
-    const { argv, init } = e
+    const { argv } = e
     if (argv[1] === 'rev-parse') return result(`${STOP.cwd}\n`)
     if (argv[3] === 'worker-bridge-review-diff') return result(`${state.fingerprint}\ncomplete\ndiff --git a/example.ts b/example.ts\n+example`)
     if (argv[3] === 'worker-bridge-log') return result(LOG)
     if (argv[0] === 'mktemp') return result(SCHEMA)
     if (argv[0] === 'rm') return result()
     if (argv[1] === 'models') return result('gemini-4-neon-medium\nx\nclaude-opus-5-5-medium\nx\nclaude-sonnet-5-5-medium\tx\n')
-    if (argv[1] === '--input-format') {
-      reviews.push({ argv, init })
-      return result(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'Use the structured output.',
+    return { deny: 'Unexpected mocked command' }
+  })
+  on('process.spawn', async function* ($, e) {
+    reviews.push(e)
+    yield { stream: 'stdout', text: JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'Use the structured output.',
         structured_output: { verdict: 'fail', findings: [
           { severity: 'critical', file: 'example.ts', line: 1, title: 'Missing guard', body: 'This path always throws.' },
         ] },
-      } }))
-    }
-    return { deny: 'Unexpected mocked command' }
+    } }) }
+    return { value: { code: 0, signal: null } }
   })
   return { state, reviews, logs, writes }
 }
@@ -68,19 +72,27 @@ test('Antigravity runs a sandboxed review and blocks on its structured result', 
   const settings = JSON.parse(review.argv[review.argv.indexOf('--settings') + 1]!)
   expect(settings.toolPermission).toBe('proceed-in-sandbox')
   expect(settings.permissions.deny).toContain('unsandboxed(*)')
-  expect(review.init?.stdin).toContain('Do not edit files or take state-changing actions.')
-  expect(review.init?.timeoutMs).toBe(480000)
+  expect(review.input).toContain('Do not edit files or take state-changing actions.')
   expect(JSON.parse(writes.get(SCHEMA)!).properties.verdict.enum).toEqual(['pass', 'fail'])
 })
 
 test('Codex wins when both plugins name enabled review families', { options: { reviewGate: 'neon' } }, async ($, on) => {
   const { state, reviews, logs } = host(on)
   state.options = [codexOption('reviewGate', 'sol')]
+  state.registered = ['codex:sol', 'codex:astra']
   expect((await $.classic.Stop(STOP)).block).toBeUndefined()
   state.options = [codexOption('reviewGate', 'astra'), codexOption('astra', true)]
   expect((await $.classic.Stop(STOP)).block).toBeUndefined()
   expect(reviews).toHaveLength(0)
   expect(logs).toHaveLength(0)
+})
+
+test('a stale Codex review setting leaves Antigravity eligible when its agent is absent', { options: { reviewGate: 'neon' } }, async ($, on) => {
+  const { state, reviews } = host(on)
+  state.options = [codexOption('reviewGate', 'sol')]
+  state.registered = ['agy:neon']
+  expect((await $.classic.Stop(STOP)).block).toContain('Missing guard')
+  expect(reviews).toHaveLength(1)
 })
 
 test('a disabled Codex review family leaves Antigravity eligible', { options: { reviewGate: 'neon' } }, async ($, on) => {

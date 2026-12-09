@@ -2,7 +2,7 @@ import { expect, test, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { EngineInterface, Hook, Next, On, PluginOptions, ToolDescribeInput, ToolDescribeResult } from 'claude-code'
 import { registerBridge } from '../hooks/bridge/index'
-import { REVIEW_SCHEMA } from '../hooks/bridge/schema'
+import { hasWorkerHeader, REVIEW_SCHEMA, workerPrompt } from '../hooks/bridge/schema'
 
 const STREAM = (thread: string, answer: string) =>
   [
@@ -24,6 +24,17 @@ const MODELS = JSON.stringify({
   ],
 })
 
+test('worker headers accept a BOM and whitespace before and between headers', () => {
+  const schema = { type: 'object', properties: {} }
+  const brief = `\ufeff\n  Worker review: adversarial\n\n  Worker output schema: ${JSON.stringify(schema)}\n\n  Check the diff.`
+  expect(hasWorkerHeader(brief)).toBe(true)
+  expect(workerPrompt('codex', brief)).toMatchObject({ prompt: 'Check the diff.', review: 'adversarial', originalSchema: schema })
+  const schemaOnly = `\ufeff\n  Worker output schema: ${JSON.stringify(schema)}\n  Return JSON.`
+  expect(hasWorkerHeader(schemaOnly)).toBe(true)
+  expect(workerPrompt('codex', schemaOnly)).toMatchObject({ prompt: 'Return JSON.', originalSchema: schema })
+  expect(workerPrompt('codex', '  plain prompt')).toEqual({ prompt: '  plain prompt' })
+})
+
 type Row = { role: 'user' | 'assistant'; text: string; meta?: true }
 
 // The host beneath the plugin: a store, the models cache, a transcript and a
@@ -42,7 +53,7 @@ function host(on: On, transcript: Row[] | null, exists: (path: string) => boolea
   on('session.cwd', () => ({ value: cwd() }) as never)
   on('fs.read', () => ({ value: MODELS }) as never)
   on('fs.write', ($, e) => (writes.set(e.path, e.text), { value: undefined }) as never)
-  on('fs.exists', ($, e) => ({ value: exists(e.path) }) as never)
+  on('fs.exists', ($, e) => ({ value: e.path === '/home/me/.local/bin/codex' || exists(e.path) }) as never)
   on('session.messages', ($, e) => {
     checkTranscript()
     if (!transcript) return { deny: 'Workflow conversations are private to the loop' }
