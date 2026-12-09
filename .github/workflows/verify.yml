@@ -36,6 +36,7 @@ jobs:
           claude plugin validate --strict plugins/codex
           claude plugin validate --strict plugins/agy
           claude plugin validate --strict plugins/conductor
+          claude plugin validate --strict plugins/worker-bridge
       - name: Check the bundled bridge copies
         run: bash scripts/sync-bridge.sh --check
       - name: Run bridge tests
@@ -46,6 +47,15 @@ jobs:
           mkdir -p "$CLAUDE_CONFIG_DIR"
           bash kit/install.sh
           bash kit/install.sh
+      - name: Check the one-command bundle install
+        run: |
+          export CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-bundle-test"
+          mkdir -p "$CLAUDE_CONFIG_DIR"
+          claude plugin install worker-bridge --marketplace "$GITHUB_WORKSPACE" --scope user
+          claude plugin list --json | node -e '
+            const plugins = JSON.parse(require("node:fs").readFileSync(0));
+            if (!["worker-bridge", "codex", "agy", "conductor"].every(name => plugins.some(p => p.id === name + "@worker-bridge" && p.enabled))) process.exit(1);
+          '
       - name: Check migration from the 0.6.0 marketplace
         run: |
           export CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-migration-test"
@@ -92,5 +102,5 @@ jobs:
           claude plugin list --json | node -e '
             const plugins = JSON.parse(require("node:fs").readFileSync(0));
             if (plugins.some(p => p.id.endsWith("@codex-subagents")) ||
-                !["codex", "agy", "conductor"].every(name => plugins.some(p => p.id === name + "@worker-bridge" && p.enabled))) process.exit(1);
+                !["worker-bridge", "codex", "agy", "conductor"].every(name => plugins.some(p => p.id === name + "@worker-bridge" && p.enabled))) process.exit(1);
           '

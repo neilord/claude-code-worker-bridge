@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.1
+
+Released 2026-12-10.
+
+- One install: the new `worker-bridge` plugin depends on `codex`, `agy` and
+  `conductor`, so `claude plugin install worker-bridge --marketplace
+  neilord/claude-code-worker-bridge --scope user` adds the marketplace and
+  installs everything. Single plugins still install alone.
+  ([ADR 0007](docs/decisions/0007-bundle-plugin-and-release-policy.md))
+- README covers updates, auto-update, and keeping several machines or a team
+  on one setup through `settings.json`.
+- Plugins carry an icon and documentation and support links for directory
+  listings.
+- `main` now only takes release commits that raise the version.
+
 ## 0.7.0
 
 Released 2026-12-10.

@@ -4,8 +4,9 @@ Run OpenAI models through the Codex CLI and Gemini or Claude models through the
 Antigravity CLI (`agy`) as real Claude Code subagents. A hooks bridge intercepts
 `Agent` spawns, so workers get background runs, the tasks pane, `SendMessage`
 follow-ups, `TaskStop`, worktree isolation and Workflow agents with typed results,
-and they mirror the parent session's permission mode. The `codex` and `agy`
-worker plugins and the `conductor` orchestration skill install independently.
+and they mirror the parent session's permission mode. One install brings the
+`codex` and `agy` worker plugins and the `conductor` orchestration skill;
+each can also be installed on its own.
 
 Using version 0.6.0? See [Migrating from 0.6.0](#migrating-from-060).
 
@@ -41,26 +42,71 @@ Workflow fallback uses `codex exec --worktree`.
 - **Gemini and Claude via Antigravity**: install and sign in to the
   Antigravity CLI, then run `agy models` to check access.
 
+One command adds the marketplace and installs everything: the `codex` and
+`agy` worker plugins and the `conductor` skill, through the `worker-bridge`
+bundle plugin, which declares them as dependencies.
+
 ```sh
-claude plugin marketplace add neilord/claude-code-worker-bridge
-claude plugin install codex@worker-bridge --scope user
-claude plugin install agy@worker-bridge --scope user
-claude plugin install conductor@worker-bridge --scope user
+claude plugin install worker-bridge --marketplace neilord/claude-code-worker-bridge --scope user
 ```
 
-Restart Claude Code. For a local checkout, use its absolute path in place of
-`neilord/claude-code-worker-bridge`, keep the checkout in a permanent location, and
-run `bash kit/install.sh` with Node.js available. Pass any of `codex`, `agy`,
-or `conductor` to select which plugins to install.
+Restart Claude Code. To install only some parts, add the marketplace and
+install single plugins instead, for example
+`claude plugin install codex@worker-bridge --scope user`.
 
-To update:
+For a local checkout, use its absolute path in place of
+`neilord/claude-code-worker-bridge`, keep the checkout in a permanent location, and
+run `bash kit/install.sh` with Node.js available. Pass any of `worker-bridge`,
+`codex`, `agy` or `conductor` to select which plugins to install.
+
+### Updates and versions
+
+A release is a commit on `main` that raises `version` in every `plugin.json`.
+Claude Code compares that field, so commits without a version bump never reach
+existing installs. Each release also gets `<plugin>--v<version>` git tags and a
+GitHub release with notes from the [CHANGELOG](CHANGELOG.md).
+
+Claude Code does not auto-update third-party marketplaces unless you turn it
+on. Turn it on in `/plugin` under **Marketplaces**, or update by hand:
 
 ```sh
 claude plugin marketplace update worker-bridge
+claude plugin update worker-bridge@worker-bridge --scope user
 claude plugin update codex@worker-bridge --scope user
 claude plugin update agy@worker-bridge --scope user
 claude plugin update conductor@worker-bridge --scope user
 ```
+
+### Several machines or a team
+
+To keep several machines on the same setup, put this in
+`~/.claude/settings.json` on each one (or sync that file). Claude Code adds the
+marketplace, installs the enabled plugins on the next start, and with
+`autoUpdate` picks up each release by itself:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "worker-bridge": {
+      "source": { "source": "github", "repo": "neilord/claude-code-worker-bridge" },
+      "autoUpdate": true
+    }
+  },
+  "enabledPlugins": {
+    "worker-bridge@worker-bridge": true,
+    "codex@worker-bridge": true,
+    "agy@worker-bridge": true,
+    "conductor@worker-bridge": true
+  }
+}
+```
+
+For a team repository, commit the same keys to `.claude/settings.json`. Each
+person then trusts the folder and installs once. To hold everyone on one
+release, add `"ref": "codex--v0.7.1"` (or any tag or commit) to the `source`
+object. Copy `~/.config/worker-bridge/guide.md` too if you use a personal
+worker guide. The worker CLIs are separate installs: Codex and Antigravity
+update through their own installers.
 
 ### Migrating from 0.6.0
 

@@ -19,12 +19,12 @@ if [ "${1:-}" = --migrate ]; then
   shift
 fi
 if [ "$#" -eq 0 ]; then
-  set -- codex agy conductor
+  set -- codex agy conductor worker-bridge
 fi
 for name in "$@"; do
   case "$name" in
-    codex|agy|conductor) ;;
-    *) printf 'Usage: bash kit/install.sh [--migrate] [codex|agy|conductor ...]\n' >&2; exit 1 ;;
+    codex|agy|conductor|worker-bridge) ;;
+    *) printf 'Usage: bash kit/install.sh [--migrate] [codex|agy|conductor|worker-bridge ...]\n' >&2; exit 1 ;;
   esac
 done
 

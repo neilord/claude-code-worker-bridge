@@ -60,7 +60,7 @@ const AGY_FAMILIES: Record<string, Family> = {
 }
 
 // Written into every bridge log, so a log shows which build of the mod ran.
-const VERSION = '0.7.0'
+const VERSION = '0.7.1'
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 

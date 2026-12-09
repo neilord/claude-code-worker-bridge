@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Claude Code plugin marketplace `worker-bridge` with `codex` (Codex CLI workers),
-`agy` (Antigravity CLI workers), and the standalone `conductor` skill. One hooks bridge,
+`agy` (Antigravity CLI workers), the standalone `conductor` skill, and the `worker-bridge`
+bundle plugin that installs all three. One hooks bridge,
 `src/bridge.ts`, intercepts `Agent` spawns so the CLIs behave as native subagents.
 TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
 
@@ -13,10 +14,10 @@ TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
 | Copy `src/bridge.ts` into both plugins | `bash scripts/sync-bridge.sh` |
 | Check the copies are in sync | `bash scripts/sync-bridge.sh --check` |
 | Docs and version checks | `bash scripts/check-docs.sh` |
-| Validate manifests | `claude plugin validate --strict .`, then `plugins/codex`, `plugins/agy`, and `plugins/conductor` |
+| Validate manifests | `claude plugin validate --strict .`, then each folder in `plugins/` |
 | Shell syntax | `for s in kit/*.sh scripts/*.sh; do bash -n "$s"; done` |
 | Typecheck (local only) | `npx -y -p typescript tsc --noEmit` (needs locally generated `.claude-plugin/types/`) |
-| Install a checkout locally | `bash kit/install.sh [--migrate] [codex\|agy\|conductor ...]` |
+| Install a checkout locally | `bash kit/install.sh [--migrate] [worker-bridge\|codex\|agy\|conductor ...]` |
 
 ## Rules you cannot infer from the code
 

@@ -1,10 +1,11 @@
 {
   "name": "agy",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Run Gemini and Claude models as native Claude Code subagents through the Antigravity CLI.",
   "license": "MIT",
   "homepage": "https://github.com/neilord/claude-code-worker-bridge",
   "repository": "https://github.com/neilord/claude-code-worker-bridge",
+  "icon": "./icon.png",
   "keywords": [
     "antigravity",
     "agy",

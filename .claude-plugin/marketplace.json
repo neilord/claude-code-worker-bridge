@@ -4,9 +4,22 @@
     "name": "neilord"
   },
   "metadata": {
-    "description": "Native Claude Code subagents powered by Codex and Antigravity."
+    "description": "Native Claude Code subagents powered by Codex and Antigravity. Install worker-bridge for everything, or pick single plugins."
   },
   "plugins": [
+    {
+      "name": "worker-bridge",
+      "source": "./plugins/worker-bridge",
+      "description": "Everything in one install: the codex, agy and conductor plugins.",
+      "keywords": [
+        "codex",
+        "antigravity",
+        "gemini",
+        "subagents",
+        "bundle"
+      ],
+      "category": "integrations"
+    },
     {
       "name": "codex",
       "source": "./plugins/codex",
@@ -38,7 +51,11 @@
       "name": "conductor",
       "source": "./plugins/conductor",
       "description": "Coordinate research, implementation, and independent verification with Claude Code subagents.",
-      "keywords": ["conductor", "subagents", "claude-code"],
+      "keywords": [
+        "conductor",
+        "subagents",
+        "claude-code"
+      ],
       "category": "productivity"
     }
   ]

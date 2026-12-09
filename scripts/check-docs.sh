@@ -16,7 +16,7 @@ lines=$(wc -l < AGENTS.md | tr -d ' ')
 # All plugin versions equal the bridge VERSION.
 bridge=$(sed -n "s/^const VERSION = '\(.*\)'$/\1/p" src/bridge.ts)
 [ -n "$bridge" ] || fail "no VERSION constant in src/bridge.ts"
-for plugin in codex agy conductor; do
+for plugin in worker-bridge codex agy conductor; do
   v=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "plugins/$plugin/.claude-plugin/plugin.json")
   [ "$v" = "$bridge" ] || fail "plugins/$plugin version '$v' differs from bridge VERSION '$bridge'"
 done

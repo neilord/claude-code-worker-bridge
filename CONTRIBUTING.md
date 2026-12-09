@@ -41,13 +41,15 @@ Coding agents are welcome; keep the `Co-Authored-By` trailer.
 
 ## Releases (maintainer only)
 
-Bump both `plugin.json` versions and `VERSION` in `src/bridge.ts` together, sync the bridge,
-add a CHANGELOG entry, and run the checks. On a clean release commit:
+`main` only takes release commits ([ADR 0007](docs/decisions/0007-bundle-plugin-and-release-policy.md)).
+Work on a branch. To release, bump `VERSION` in `src/bridge.ts` and the `version` in all
+four `plugin.json` files together, run `bash scripts/sync-bridge.sh`, add a CHANGELOG
+entry, and run the checks. On the clean release commit:
 
 ```sh
-claude plugin tag plugins/codex --dry-run
-claude plugin tag plugins/agy --dry-run
+for p in worker-bridge codex agy conductor; do claude plugin tag plugins/$p --dry-run; done
 ```
 
-Then tag without `--dry-run`, and push the commit and both tags. Tagging, releases and
-pushing are owner-only.
+Then tag without `--dry-run`, push the commit and the tags, and create a GitHub release
+with the CHANGELOG section as notes. Installs with auto-update pick it up on their next
+start. Tagging, releases and pushing are owner-only.
