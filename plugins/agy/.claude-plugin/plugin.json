@@ -1,0 +1,7 @@
+{
+  "name": "agy",
+  "version": "0.6.0",
+  "description": "Run Gemini and Claude models as native Claude Code subagents through the Antigravity CLI.",
+  "license": "MIT",
+  "author": { "name": "neilord" }
+}

@@ -1,0 +1,35 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install the tested Claude Code CLI
+        run: npm install --global @anthropic-ai/claude-code@2.1.336
+      - name: Validate the marketplace and mod
+        run: |
+          bash -n kit/install.sh
+          claude plugin validate .
+          claude plugin validate plugins/agy
+      - name: Run bridge tests
+        run: bash kit/test.sh
+      - name: Check a clean install and reinstall
+        run: |
+          export CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-plugin-test"
+          mkdir -p "$CLAUDE_CONFIG_DIR"
+          bash kit/install.sh
+          bash kit/install.sh

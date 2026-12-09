@@ -1,0 +1,11 @@
+{
+  "name": "codex-subagents",
+  "owner": { "name": "neilord" },
+  "metadata": {
+    "description": "Native Claude Code subagents powered by Codex and Antigravity."
+  },
+  "plugins": [
+    { "name": "codex", "source": "./" },
+    { "name": "agy", "source": "./plugins/agy" }
+  ]
+}
