@@ -51,5 +51,5 @@ for p in worker-bridge codex agy conductor; do claude plugin tag plugins/$p --dr
 ```
 
 Then tag without `--dry-run`, push the commit and the tags, and create a GitHub release
-with the CHANGELOG section as notes. Installs with auto-update pick it up on their next
-start. Tagging, releases and pushing are owner-only.
+with the CHANGELOG section as notes. Installs with auto-update download it in the background
+and apply it on `/reload-plugins` or the next launch. Tagging, releases and pushing are owner-only.

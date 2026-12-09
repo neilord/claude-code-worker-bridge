@@ -94,7 +94,7 @@ jobs:
           grep -F 'Migration selection omits agy@codex-subagents' "$RUNNER_TEMP/migration-subset.log"
           test "$before" = "$(claude plugin list --json)"
           test "$before_marketplaces" = "$(claude plugin marketplace list --json)"
-          bash kit/install.sh --migrate
+          bash kit/install.sh --migrate worker-bridge
           claude plugin marketplace list --json | node -e '
             const names = JSON.parse(require("node:fs").readFileSync(0)).map(m => m.name);
             if (names.includes("codex-subagents") || !names.includes("worker-bridge")) process.exit(1);

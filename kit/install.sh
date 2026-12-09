@@ -44,9 +44,12 @@ if [ "$old_marketplace" = true ] || [ -n "$old_plugins" ]; then
     exit 1
   fi
 fi
+# The bundle plugin brings its dependencies, so it covers them for migration.
+selection=" $* "
+case "$selection" in *" worker-bridge "*) selection="$selection codex agy conductor " ;; esac
 if [ -n "$old_plugins" ]; then
   while read -r scope plugin; do
-    case " $* " in
+    case "$selection" in
       *" ${plugin%@*} "*) ;;
       *) printf 'Migration selection omits %s (scope: %s). Include it before migrating.\n' "$plugin" "$scope" >&2; exit 1 ;;
     esac

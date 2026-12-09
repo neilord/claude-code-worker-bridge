@@ -11,7 +11,7 @@ Released 2026-12-10.
   ([ADR 0007](docs/decisions/0007-bundle-plugin-and-release-policy.md))
 - README covers updates, auto-update, and keeping several machines or a team
   on one setup through `settings.json`.
-- Plugins carry an icon and documentation and support links for directory
+- Every plugin carries an icon and documentation and support links for directory
   listings.
 - `main` now only takes release commits that raise the version.
 

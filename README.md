@@ -51,8 +51,12 @@ claude plugin install worker-bridge --marketplace neilord/claude-code-worker-bri
 ```
 
 Restart Claude Code. To install only some parts, add the marketplace and
-install single plugins instead, for example
-`claude plugin install codex@worker-bridge --scope user`.
+install single plugins instead:
+
+```sh
+claude plugin marketplace add neilord/claude-code-worker-bridge
+claude plugin install codex@worker-bridge --scope user
+```
 
 For a local checkout, use its absolute path in place of
 `neilord/claude-code-worker-bridge`, keep the checkout in a permanent location, and
@@ -62,20 +66,27 @@ run `bash kit/install.sh` with Node.js available. Pass any of `worker-bridge`,
 ### Updates and versions
 
 A release is a commit on `main` that raises `version` in every `plugin.json`.
-Claude Code compares that field, so commits without a version bump never reach
-existing installs. Each release also gets `<plugin>--v<version>` git tags and a
+Claude Code compares that field for installs from GitHub, so commits without a
+version bump never reach them. A local checkout install loads the folder in
+place: edits take effect after `/reload-plugins` or a restart. Each release also gets `<plugin>--v<version>` git tags and a
 GitHub release with notes from the [CHANGELOG](CHANGELOG.md).
 
 Claude Code does not auto-update third-party marketplaces unless you turn it
-on. Turn it on in `/plugin` under **Marketplaces**, or update by hand:
+on. Turn it on in `/plugin` under **Marketplaces**; Claude Code then checks in
+the background and applies a downloaded release on `/reload-plugins` or the
+next launch. To update by hand, refresh the marketplace and update each plugin
+you have installed:
 
 ```sh
 claude plugin marketplace update worker-bridge
-claude plugin update worker-bridge@worker-bridge --scope user
 claude plugin update codex@worker-bridge --scope user
 claude plugin update agy@worker-bridge --scope user
 claude plugin update conductor@worker-bridge --scope user
 ```
+
+Installed the three plugins one by one with 0.7.0? Adopt the bundle with
+`claude plugin install worker-bridge@worker-bridge --scope user`, then update it
+like the others.
 
 ### Several machines or a team
 
@@ -285,9 +296,11 @@ Agent calls return text or use `SubagentHandback`.
 - Look for `codex-bridge-*.log` or `agy-bridge-*.log` in `worker-bridge-logs/`
   under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. Logs can include task content and
   tool output. The bridge prunes files older than seven days when it creates a log.
-- To remove the plugin, run `claude plugin uninstall codex@worker-bridge`
-  or substitute `agy@worker-bridge` or `conductor@worker-bridge` as needed.
-  Remove the marketplace with `claude plugin marketplace remove worker-bridge`.
+- To remove everything installed through the bundle, run
+  `claude plugin uninstall worker-bridge@worker-bridge`, then `claude plugin prune`
+  to remove the dependencies it brought. Remove a single plugin with
+  `claude plugin uninstall codex@worker-bridge` (or `agy@`, `conductor@`), and
+  the marketplace with `claude plugin marketplace remove worker-bridge`.
 
 ## Documentation
 

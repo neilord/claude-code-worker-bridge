@@ -6,6 +6,8 @@
   "homepage": "https://github.com/neilord/claude-code-worker-bridge",
   "repository": "https://github.com/neilord/claude-code-worker-bridge",
   "icon": "./icon.png",
+  "documentationUrl": "https://github.com/neilord/claude-code-worker-bridge#readme",
+  "supportUrl": "https://github.com/neilord/claude-code-worker-bridge/issues",
   "keywords": [
     "conductor",
     "subagents",
