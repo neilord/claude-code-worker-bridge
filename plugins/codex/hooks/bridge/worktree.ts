@@ -45,8 +45,7 @@ export async function settleWorktree($: EngineInterface, agent: CodexAgent): Pro
   if (!status.stdout.trim() && head === base) {
     const removed = await $.process.run(['git', '-C', repo, 'worktree', 'remove', path])
     if (removed.exitCode === 0) {
-      // Codex nests each worktree in a directory of its own; rmdir leaves a non-empty one.
-      // agy worktrees share a parent directory.
+      // Codex exec nests each worktree in a directory of its own.
       if (backendOf(agent) === 'codex' && !agent.manualWorktree)
         await $.process.run(['rmdir', path.replace(/\/[^/]+\/?$/, '')]).catch(() => undefined)
       return ''
@@ -92,7 +91,7 @@ export async function restoreWorktree($: EngineInterface, agent: CodexAgent, bri
     const made = await $.process.run(['git', '-C', agent.cwd, 'worktree', 'add', '--detach', agent.engineWorktree, agent.base])
     if (made.exitCode !== 0) return worktreeFailure(label(agent), made.stderr)
   }
-  if (bridgeWorktree && agent.thread && agent.worktreePath && agent.repo && agent.base &&
+  if (bridgeWorktree && (agent.thread || agent.manualWorktree) && agent.worktreePath && agent.repo && agent.base &&
       !(await $.fs.exists(agent.worktreePath).catch(() => false))) {
     const made = await $.process.run(['git', '-C', agent.repo, 'worktree', 'add', '--detach', agent.worktreePath, agent.base])
     if (made.exitCode !== 0) return worktreeFailure(label(agent), made.stderr)

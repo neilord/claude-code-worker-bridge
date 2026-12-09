@@ -34,9 +34,9 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
   }
 
   on('session.receive', async ($, e, next) => {
-    if (e.agentId && messageWakes.has(e.agentId) && knownFamily(e.agentId)
-        && await enqueue($, e.agentId, e.text)) {
-      return { consumed: 'Queued in the running worker inbox.' }
+    if (e.agentId && messageWakes.has(e.agentId) && knownFamily(e.agentId)) {
+      const delivery = await enqueue($, e.agentId, e.text)
+      if (delivery) return { consumed: delivery === 'steered' ? 'Steered the running Codex turn.' : 'Queued in the running worker inbox.' }
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -57,8 +57,18 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
     }
     // Letting core queue this delivery as well would restart the agent after
     // the bridge has already forwarded it to the worker.
-    if (!await enqueue($, id, e.message, e.tool_use_id)) return next(e)
-    return { result: { success: true, message: 'Message queued in the running worker inbox.' } }
+    const delivery = await enqueue($, id, e.message, e.tool_use_id)
+    if (!delivery) return next(e)
+    const message = delivery === 'steered' ? 'Steered the running Codex turn.'
+      : delivery === 'handled' ? 'Message already delivered.' : 'Message queued in the running worker inbox.'
+    return { result: { success: true, message } }
+  }).catch(($, e, next) => next(e))
+  if (selected === 'codex') on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    // Core aborts the worker's step and native stream together. Give Codex
+    // a chance to persist the interrupted turn before that abort.
+    if (typeof e.task_id === 'string' && knownFamily(e.task_id))
+      await messageWakes.get(e.task_id)?.interrupt?.()
+    return next(e)
   }).catch(($, e, next) => next(e))
   on('session.end', async ($, e, next) => {
     await stopActiveRuns()
@@ -162,5 +172,5 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
   }).catch(($, e, next) => !next.called && enabled.has(e.subagentType)
     ? { deny: bridgeError(selected, hookError(next.error)) } : next(e))
 
-  registerStep(on, selected, enabled, discovered, knownFamily)
+  registerStep(on, selected, enabled, discovered, knownFamily, selected === 'codex' && options.codexBackend !== 'exec')
 }

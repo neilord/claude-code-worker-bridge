@@ -1,4 +1,5 @@
-export type Run = { answer: string; structuredOutput?: unknown; thread?: string; usage: { input: number; cached: number; output: number }; failure: string; stopped: boolean }
+export type Usage = { input: number; cached: number; output: number }
+export type Run = { answer: string; structuredOutput?: unknown; thread?: string; usage: Usage; failure: string; stopped: boolean; fallback?: string }
 
 export type StreamContext = {
   run: Run
@@ -22,4 +23,20 @@ export type WorkerTransport = {
   command: (options: CommandOptions) => { argv: string[]; input: string }
   event: (ev: any, line: string, stream: StreamContext) => Promise<string>
   probeVersion?: true
+}
+
+export type ConnectionOptions = Pick<CommandOptions, 'bin' | 'model' | 'effort' | 'thread'> & {
+  agentId: string
+  cwd?: string
+  mode?: string
+  schema?: string
+  log?: string
+  signal: AbortSignal
+  onThread: StreamContext['onThread']
+}
+
+export type WorkerConnection = {
+  turn: (prompt: string, note: string) => AsyncGenerator<string, Run>
+  send: (text: string) => Promise<boolean>
+  close: () => Promise<void>
 }

@@ -7,6 +7,11 @@ import { short } from './text'
 
 const activeRuns = new Set<() => Promise<void>>()
 
+export function trackRun(stop: () => Promise<void>) {
+  activeRuns.add(stop)
+  return () => activeRuns.delete(stop)
+}
+
 export async function stopActiveRuns() {
   // SessionEnd has a short shared deadline: start native cleanup and flush
   // the stop marker promptly, rather than waiting out the TERM grace period.
@@ -32,6 +37,25 @@ export async function createLog($: EngineInterface, backend: Backend, agentId: s
   return undefined
 }
 
+export function createJournal($: EngineInterface, log?: string) {
+  const journal: string[] = []
+  let journalSize = 0
+  let flushAt = 0
+  let flushing = Promise.resolve()
+  return async (text: string, force = false) => {
+    if (!log) return
+    const now = await $.clock.now()
+    const entry = `[${new Date(now).toISOString()}] ${short(text.trimEnd(), 2400)}\n`
+    journal.push(entry)
+    journalSize += entry.length
+    while (journalSize > 250000) journalSize -= journal.shift()!.length
+    if (!force && now < flushAt) return
+    flushAt = now + 1000
+    flushing = flushing.then(() => $.fs.write(log, journal.join('')).catch(() => undefined))
+    await flushing
+  }
+}
+
 // Keep exactly one child read pending across timer ticks. Starting another
 // next() on each heartbeat would lose events and queue reads behind silence.
 // clock.every runs outside the generator's wait budget and is fakeable in tests.
@@ -50,20 +74,7 @@ export async function* runCodex(
   const stopped = new AbortController()
   signal = AbortSignal.any([signal, stopped.signal])
   const run: Run = { answer: '', usage: { input: 0, cached: 0, output: 0 }, failure: '', stopped: false }
-  const journal: string[] = []
-  let journalSize = 0
-  let flushAt = 0
-  const record = async (text: string, force = false) => {
-    if (!log) return
-    const now = await $.clock.now()
-    const entry = `[${new Date(now).toISOString()}] ${short(text.trimEnd(), 2400)}\n`
-    journal.push(entry)
-    journalSize += entry.length
-    while (journalSize > 250000) journalSize -= journal.shift()!.length
-    if (!force && now < flushAt) return
-    flushAt = now + 1000
-    await $.fs.write(log, journal.join('')).catch(() => undefined)
-  }
+  const record = createJournal($, log)
   let buffered = ''
   let exit: number | null = null
   let endedBySignal = false
@@ -75,7 +86,8 @@ export async function* runCodex(
   const messageWake = () => { messageReceived = true; notify() }
   const child = $.process.spawn({ argv, input, ...(cwd ? { cwd } : {}) })
   const timer = $.clock.every(60000, () => { heartbeat = true; notify() })
-  if (agentId) messageWakes.set(agentId, messageWake)
+  const delivery = { queued: messageWake }
+  if (agentId) messageWakes.set(agentId, delivery)
   signal.addEventListener('abort', notify, { once: true })
   let closing: Promise<unknown> | undefined
   const close = () => closing ??= child.return(undefined as never).catch(() => undefined)
@@ -84,7 +96,7 @@ export async function* runCodex(
     void close()
     await record('stopped (session end)', true)
   }
-  activeRuns.add(stop)
+  const untrack = trackRun(stop)
   let pending: Promise<void> | undefined
   let received: Awaited<ReturnType<typeof child.next>> | undefined
   let readError: unknown
@@ -100,7 +112,7 @@ export async function* runCodex(
     return transport.event(ev, line, stream)
   }
   try {
-    await record(`# ${note}\n$ ${argv.join(' ')}\ncwd: ${cwd ?? '(session directory)'}`, true)
+    await record(`# ${note}; backend: ${backend === 'agy' ? 'agy-stream' : 'codex exec'}\n$ ${argv.join(' ')}\ncwd: ${cwd ?? '(session directory)'}`, true)
     if (log && transport.probeVersion && !signal.aborted) {
       const result = await $.process.run([argv[0]!, '--version'], { cwd, timeoutMs: 2000 }).catch(() => undefined)
       const version = result?.exitCode === 0 ? result.stdout.trim() : ''
@@ -158,7 +170,7 @@ export async function* runCodex(
     stream.failed = !signal.aborted
     if (!signal.aborted) run.failure = `${run.failure}\n${String(error)}`.slice(-4000)
   } finally {
-    if (agentId && messageWakes.get(agentId) === messageWake) messageWakes.delete(agentId)
+    if (agentId && messageWakes.get(agentId) === delivery) messageWakes.delete(agentId)
     timer.cancel()
     signal.removeEventListener('abort', notify)
     run.stopped = signal.aborted || endedBySignal || !finished
@@ -166,7 +178,7 @@ export async function* runCodex(
     // rejected by next.signal before return(), so it cannot deadlock.
     if (!finished) await close()
     await pending
-    activeRuns.delete(stop)
+    untrack()
     await record(run.stopped ? 'stopped' : `exited ${exit}`, true)
   }
   const who = backend === 'agy' ? 'Antigravity' : 'Codex'

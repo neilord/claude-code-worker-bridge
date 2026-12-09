@@ -112,7 +112,7 @@ test("codex's work streams live as thinking, ahead of the answer", async ($, on)
   ])
 })
 
-test('a later message to the same subagent resumes its codex thread', async ($, on) => {
+test('a later message to the same subagent resumes its codex thread', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Remember the word tangerine.' }]
   const { runs, store } = host(on, transcript)
   await $.agent.spawn({ subagentType: 'codex:sol', prompt: transcript[0]!.text, permissionMode: 'auto' } as never)
@@ -158,7 +158,7 @@ test('the model comes from the refreshed catalog, not a stale cache, and a resum
   expect(runs[2]?.argv).toContain('gpt-6.1-sol')
 })
 
-test('a resumed Codex thread retains its spawn permission mode', async ($, on) => {
+test('a resumed Codex thread retains its spawn permission mode', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Edit a.txt.' }]
   const { runs } = host(on, transcript)
   for (const permissionMode of ['default', 'plan', 'bypassPermissions', 'auto']) {
@@ -206,7 +206,7 @@ function worktreeHost(on: On, state: { dirty: boolean; exists: boolean }, missin
   return { git, spawn }
 }
 
-test('worktree isolation: an unchanged worktree is removed, a changed one kept and named, a follow-up resumes inside it', async ($, on) => {
+test('worktree isolation: an unchanged worktree is removed, a changed one kept and named, a follow-up resumes inside it', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Look around.' }]
   const state = { dirty: false, exists: true }
   const { runs } = host(on, transcript, path => path === WT && state.exists)
@@ -230,7 +230,7 @@ test('worktree isolation: an unchanged worktree is removed, a changed one kept a
   expect(git.length).toBe(3)
 })
 
-test('Agent passes reviewed input unchanged and resumes in the engine worktree', async ($, on) => {
+test('Agent passes reviewed input unchanged and resumes in the engine worktree', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const worktree = '/src/repo/.claude/worktrees/agent-fixture'
   const transcript: Row[] = [{ role: 'user', text: 'Write a marker.' }]
   let cwd = '/src/repo'
@@ -360,7 +360,7 @@ test('when the session asks for SubagentHandback the answer goes through it, nud
   expect(runs.length).toBe(1)
 })
 
-test('Codex uses the workspace sandbox by default and reserves full access for explicit bypass', async ($, on) => {
+test('Codex uses the workspace sandbox by default and reserves full access for explicit bypass', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Write ~/x.txt.' }]
   const { runs } = host(on, transcript)
   const BYPASS = '--dangerously-bypass-approvals-and-sandbox'
@@ -405,7 +405,7 @@ test('a session offering the SubagentHandback tool gets the report through it on
   expect(result.toolUses).toEqual([{ name: 'SubagentHandback', input: { message: 'answer 1' } }])
 })
 
-test('an interrupted worktree run stores its thread and directory before yielding, then resumes there', async ($, on) => {
+test('an interrupted worktree run stores its thread and directory before yielding, then resumes there', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Long command.' }]
   const runs: any[] = []
   const { store } = host(on, transcript, path => path === WT, async function* (e) {
@@ -434,7 +434,7 @@ test('an interrupted worktree run stores its thread and directory before yieldin
 })
 
 
-test('a first turn racing agent.spawn waits for its model, sandbox and directory', { options: { astra: true } }, async ($, on) => {
+test('a first turn racing agent.spawn waits for its model, sandbox and directory', { options: { astra: true, codexBackend: 'exec' } }, async ($, on) => {
   let racing: ReturnType<typeof step> | undefined
   const { runs } = host(on, [{ role: 'user', text: 'Look around.' }], () => false, undefined, () => { racing = step($, 0) })
   on('agent.list', () => ({ value: [{ id: 'agent-1', type: 'codex:astra', name: 'racing', status: 'running' }] }) as never)
@@ -459,7 +459,7 @@ test('a thread retains its initial session directory when a later default direct
 })
 
 
-test('a worktree directory is persisted even before rollout Git metadata is available', async ($, on) => {
+test('a worktree directory is persisted even before rollout Git metadata is available', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Look around.' }]
   const { runs, store } = host(on, transcript, path => path === WT)
   const { spawn } = worktreeHost(on, { dirty: true, exists: true }, true)
@@ -475,7 +475,7 @@ test('a worktree directory is persisted even before rollout Git metadata is avai
 })
 
 
-test('same-step follow-ups resume the new thread inside its worktree and settle only at the end', async ($, on) => {
+test('same-step follow-ups resume the new thread inside its worktree and settle only at the end', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Look around.' }]
   const state = { dirty: false, exists: true }, runs: any[] = []
   let git: string[] = []
@@ -747,7 +747,7 @@ test('a worker hook exception returns a text error without calling the Claude st
   expect(chunks).toContainEqual(expect.objectContaining({ kind: 'text', text: result.answer }))
 })
 
-test('a Workflow worktree uses the worker checkout and takes effort from its step', async ($, on) => {
+test('an exec Workflow uses a Codex-managed worktree and takes effort from its step', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const { runs } = host(on, [], path => path === WT)
   worktreeHost(on, { dirty: true, exists: true })
   await $.agent.spawn({
@@ -759,7 +759,7 @@ test('a Workflow worktree uses the worker checkout and takes effort from its ste
   expect(runs[0]?.argv).toEqual(expect.arrayContaining(['--worktree', 'model_reasoning_effort="low"']))
 })
 
-test('a typed Workflow runs in the engine worktree when the step exposes it', async ($, on) => {
+test('a typed Workflow runs in the engine worktree when the step exposes it', { options: { codexBackend: 'exec' } }, async ($, on) => {
   let cwd = '/src/repo'
   const { runs } = host(on, [], undefined, undefined, undefined, () => cwd)
   on('process.run', ($, e) => ({

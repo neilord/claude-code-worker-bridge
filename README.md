@@ -34,8 +34,7 @@ identify this installation.
 ## Install
 
 Requires Claude Code 2.1.336 or newer. Each worker plugin also needs its
-signed-in CLI. Git is required for worktree isolation. The writable Codex
-Workflow fallback uses `codex exec --worktree`.
+signed-in CLI. Git is required for worktree isolation.
 
 - **OpenAI**: install the [Codex CLI](https://github.com/openai/codex),
   then run `codex login` and check `codex login status`.
@@ -217,6 +216,12 @@ Codex non-bypass runs use `approval_policy="never"`. Read-only runs skip user
 configuration and command rules. Workers retain the spawn mode on follow-ups.
 The legacy `CLAUDE_WORKER_BYPASS_PERMISSIONS=1` override applies to writable modes.
 
+With the default `codexBackend: "auto"`, writable Codex runs use app-server,
+which lets `SendMessage` steer an active turn. If the app server is unavailable
+before the turn starts, the bridge falls back to `codex exec`. Set
+`codexBackend: "exec"` to use exec for every Codex run. Read-only workers always
+use exec. In exec, messages received mid-run are sent after the current run.
+
 Antigravity workers always disable slash-command and skill expansion. The three
 sandboxed mappings use `--mode accept-edits --sandbox` with the session policy
 `proceed-in-sandbox`, independent of account access to Antigravity auto mode.
@@ -275,8 +280,10 @@ Agent calls return text or use `SubagentHandback`.
   forwarded.
 - A headless Antigravity run denies actions that need an interactive prompt.
 - If Claude Code exposes the isolation request without a Workflow worktree
-  directory, the bridge manages its own checkout. The retained path appears
-  in progress output for typed results. Workflow code receives the schema fields.
+  directory, the bridge creates a detached checkout. Writable Codex runs
+  configured to use exec create their checkout through `codex exec --worktree`.
+  The retained path appears in progress output for typed results. Workflow code
+  receives the schema fields.
 - See [docs/testing.md](docs/testing.md) for the tested CLI versions and live proof.
 - Bridge logs can contain task content.
 

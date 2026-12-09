@@ -1,6 +1,7 @@
 import type { Register, TurnStepChunk, TurnStepInput, TurnStepResult, TurnUsage } from 'claude-code'
+import { connectCodexAppServer } from './backends/codex-app-server'
 import { transports } from './backends/index'
-import type { Run } from './backends/types'
+import type { Run, WorkerConnection } from './backends/types'
 import { bridgeError, hookError } from './errors'
 import { agyBin, backendOf, codexBin, label, resolveModel, VERSION, type Backend } from './families'
 import { newInput } from './messages'
@@ -23,6 +24,7 @@ export function registerStep(
   enabled: Map<string, string>,
   discovered: Map<string, string>,
   knownFamily: (id: string) => string | undefined,
+  autoCodexBackend: boolean,
 ) {
   on('turn.step', async function* ($, e, next) {
     if (!e.agentId) return yield* next(e)
@@ -123,21 +125,51 @@ export function registerStep(
       const mode = forceBypass && !readOnly(agent.permissionMode) ? 'bypassPermissions' : agent.permissionMode
       const policy = await permissionArgs($, backendOf(agent), mode)
       const tmp = ((await $.env.get('TMPDIR')) ?? '/tmp').replace(/\/?$/, '/')
-      const manualWorktree = isAgy || readOnly(mode)
+      let useAppServer = autoCodexBackend && !readOnly(mode)
+      const manualWorktree = isAgy || readOnly(mode) || useAppServer
       const transport = transports[backendOf(agent)]
+      let connection: WorkerConnection | undefined
+      const onThread = async (thread: string) => {
+        // Persist before any progress yield, even if discovery fails.
+        agent.thread = thread
+        delete agent.initialPrompt
+        await remember($, id, agent)
+        if (!isAgy && bridgeWorktree && !agent.worktreePath) {
+          Object.assign(agent, await worktreeOf($, thread).catch(() => undefined))
+          await remember($, id, agent)
+        }
+      }
       const runOnce = async function* (prompt: string, note: string): AsyncGenerator<string, Run> {
-        // agy lacks managed worktrees. Codex disallows --worktree together
-        // with --ignore-user-config, which is needed for read-only workers.
+        // An earlier step may have removed an unchanged checkout.
+        const worktreeError = await restoreWorktree($, agent, bridgeWorktree)
+        if (worktreeError) return worktreeError
+        // Only writable exec has its own worktree support.
         if (manualWorktree && bridgeWorktree && !agent.worktreePath) {
           const failure = await createManualWorktree($, id, agent, selected)
           if (failure) return failure
         }
-        // Resume in the original directory, recreating an unchanged worktree
-        // removed by an earlier step. This step settles only after all runs.
         const cwd = agent.engineWorktree ?? agent.worktreePath ?? agent.cwd
-        const worktreeError = await restoreWorktree($, agent, bridgeWorktree)
-        if (worktreeError) return worktreeError
-        const log = await createLog($, selected, e.agentId!)
+        if (useAppServer) {
+          const previousThread = agent.thread
+          const previousPrompt = agent.initialPrompt
+          connection ??= connectCodexAppServer($, {
+            bin, model, effort, thread: agent.thread, agentId: id, cwd, mode, schema,
+            log: await createLog($, selected, id), signal: next.signal, onThread,
+          })
+          const run = yield* connection.turn(prompt, note)
+          if (!run.fallback) return run
+          await connection.close()
+          connection = undefined
+          useAppServer = false
+          if (agent.thread !== previousThread) {
+            agent.thread = previousThread
+            agent.initialPrompt = previousPrompt
+            await remember($, id, agent)
+          }
+          yield 'Codex app-server unavailable; using codex exec.\n'
+          note += `; app-server fallback: ${run.fallback}`
+        }
+        const log = await createLog($, selected, id)
         let schemaPath: string | undefined
         try {
           const args = [...policy]
@@ -149,18 +181,9 @@ export function registerStep(
             args.push(transport.schemaFlag, schemaPath)
           }
           const { argv, input: stdin } = transport.command({
-            bin, model, effort, args, thread: agent.thread, managedWorktree: !!bridgeWorktree && !manualWorktree, prompt,
+            bin, model, effort, args, thread: agent.thread, managedWorktree: !!bridgeWorktree && !agent.worktreePath, prompt,
           })
-          return yield* runCodex($, argv, stdin, cwd, next.signal, log, note, async thread => {
-            // Persist before any progress yield, even if discovery fails.
-            agent.thread = thread
-            delete agent.initialPrompt
-            await remember($, e.agentId!, agent)
-            if (!isAgy && bridgeWorktree && !agent.worktreePath) {
-              Object.assign(agent, await worktreeOf($, thread).catch(() => undefined))
-              await remember($, e.agentId!, agent)
-            }
-          }, e.agentId, backendOf(agent))
+          return yield* runCodex($, argv, stdin, cwd, next.signal, log, note, onThread, id, backendOf(agent))
         } catch (error) {
           if (!schema) throw error
           return {
@@ -187,17 +210,22 @@ export function registerStep(
           await stream.return(undefined as never)
         }
       }
-      let run: Run = yield* relay(runOnce(input || 'Continue.', `mod ${VERSION}; step ${e.index}; handback: ${signals.join(', ') || 'none'}; spawn model: ${agent.spawnModel ?? 'unknown'}; step model: ${e.model}`))
-      answer = run.failure || run.answer
-      while (!run.stopped && !run.failure && !next.signal.aborted) {
-        const follow = await drainInbox($, e.agentId)
-        if (!follow.length) break
-        const prompt = follow.join('\n\n')
-        yield { kind: 'thinking', index: 0, text: `Sending ${follow.length} follow-up message(s) to ${label(agent)}…\n` }
-        run = yield* relay(runOnce(prompt, `mod ${VERSION}; step ${e.index}; follow-up of ${follow.length} message(s)`))
-        answer += `\n\n---\n\n**Follow-up:** ${short(prompt, 300)}\n\n${run.failure || run.answer}`
+      let run: Run
+      try {
+        run = yield* relay(runOnce(input || 'Continue.', `mod ${VERSION}; step ${e.index}; handback: ${signals.join(', ') || 'none'}; spawn model: ${agent.spawnModel ?? 'unknown'}; step model: ${e.model}`))
+        answer = run.failure || run.answer
+        while (!run.stopped && !run.failure && !next.signal.aborted) {
+          const follow = await drainInbox($, id)
+          if (!follow.length) break
+          const prompt = follow.join('\n\n')
+          yield { kind: 'thinking', index: 0, text: `Sending ${follow.length} follow-up message(s) to ${label(agent)}…\n` }
+          run = yield* relay(runOnce(prompt, `mod ${VERSION}; step ${e.index}; follow-up of ${follow.length} message(s)`))
+          answer += `\n\n---\n\n**Follow-up:** ${short(prompt, 300)}\n\n${run.failure || run.answer}`
+        }
+      } finally {
+        closing.add(id)
+        await connection?.close()
       }
-      closing.add(id)
       const thread = run.thread ?? agent.thread
       let settled: CodexAgent = { ...agent, thread }
       if (!isAgy && bridgeWorktree && thread && !agent.worktreePath)

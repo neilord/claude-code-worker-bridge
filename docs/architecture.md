@@ -33,19 +33,20 @@ caches the resulting tool description for the session.
    worktree isolation. A startup barrier stops the first worker step racing the hook.
    Workflow steps provide effort and can expose isolation through their active
    working directory. Worker registrations have an empty tool allowlist.
-2. **Policy.** The parent permission mode becomes CLI flags
+2. **Policy.** The parent permission mode becomes CLI flags or thread overrides
    ([ADR 0005](decisions/0005-read-only-workers.md)). The bridge denies owned
    Agent calls and spawns that fail in the bridge before reaching core. Owned
    step failures return terminal text. For other steps, Claude Code receives
    the original stream and its result or error.
 3. **Run.** The CLI runs as a child process. Its JSON event stream is mapped to
    progress. A `thinking` heartbeat every 60 seconds keeps the engine's stall watchdog
-   from firing during silent commands. Both CLIs read the brief from stdin.
+   from firing during silent commands.
 4. **Persist.** The thread id and, for isolated runs, the worktree path are saved in the
    plugin store as soon as they are known, so a stopped run can be resumed.
 5. **Follow-ups.** `SendMessage` resolves worker IDs and names. The inbox assigns
    identity by tool call or inbound delivery occurrence. Captured deliveries
-   go to the bridge inbox. Transcript-only deliveries are tracked by position,
+   steer the active turn where supported or go to the bridge inbox.
+   Transcript-only deliveries are tracked by position,
    so independently sent messages with identical text remain distinct. After a
    successful run, the bridge drains the inbox and resumes the same conversation
    in the same step, appending `**Follow-up:**` sections. When the final drain
@@ -53,12 +54,13 @@ caches the resulting tool description for the session.
    points at the original agent ID, so the worker uses its saved state when
    Claude Code starts the next turn at step zero.
 6. **Stop.** `TaskStop`, an abort or session end closes the native process
-   stream and records a stop marker. Isolated checkouts survive interruption.
+   stream and records a stop marker. The app server also receives a best-effort
+   turn interrupt. Isolated checkouts survive interruption.
 7. **Report.** Usage is summed over all runs. The bridge cleans up an unchanged
    worktree it created. It keeps changed worktrees and reports their paths.
-   Antigravity and read-only Codex use detached worktrees under the repository's
-   `.claude/worktrees/` with a local Git exclude entry. Writable Codex uses its
-   managed worktrees.
+   Antigravity, read-only Codex and Codex app-server use detached worktrees under
+   the repository's `.claude/worktrees/` with a local Git exclude entry. Writable
+   Codex configured to use exec uses Codex-managed worktrees.
    Agent and Workflow steps use the engine's worktree when exposed. The
    bridge records the path and starting commit, and Claude Code decides
    whether to clean up. For typed results the path appears in progress.
@@ -71,6 +73,27 @@ caches the resulting tool description for the session.
    one in a string field. Claude Code validates the decoded object against
    its original schema. When neither spawn nor transcript exposes the
    brief, the bridge ends the step with an error.
+
+## Codex app-server
+
+The app-server transport initializes over JSON-RPC stdio and starts or resumes
+a persisted thread. It maps item notifications to progress and uses differences
+in cumulative token usage to account for each turn. Schema Workflows send
+`outputSchema` with `turn/start`. The transport declines approval requests and
+returns an error for any other server request.
+
+Claude Code closes the spawned child's stdin after the initial input. A private
+file feeds the app server through `tail -f`, and the bridge serializes appends to
+that file. The reader stays active while the engine consumes progress so it can
+resolve concurrent `turn/steer` requests. The inbox lock serializes steering,
+tool ID deduplication and the final inbox check. If steering fails, the bridge
+queues the message and starts a follow-up turn on the same connection when
+possible. Only drained follow-ups get a **Follow-up:** section.
+
+Initialization failures, unsupported methods and process exits before a turn
+starts can fall back to exec. A failure after start ends the run so the prompt
+cannot be replayed. On shutdown the bridge closes the process group and
+removes the private input file and its directory.
 
 ## State and logs
 

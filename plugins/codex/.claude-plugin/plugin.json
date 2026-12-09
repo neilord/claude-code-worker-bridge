@@ -19,6 +19,12 @@
     "name": "neilord"
   },
   "userConfig": {
+    "codexBackend": {
+      "type": "string",
+      "title": "Codex backend",
+      "description": "Use auto for app-server with exec fallback, or exec to always use codex exec.",
+      "default": "auto"
+    },
     "guidePath": {
       "type": "string",
       "title": "Worker guide path",

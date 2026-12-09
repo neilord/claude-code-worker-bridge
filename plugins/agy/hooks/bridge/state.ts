@@ -41,7 +41,11 @@ export const pending = new Map<string, { effort?: string; worktree: boolean }>()
 export const spawning = new Set<Promise<void>>()
 // Store owns the inbox; these locks only serialize concurrent read/modify/write.
 const inboxLocks = new Map<string, Promise<unknown>>()
-export const messageWakes = new Map<string, () => void>()
+export const messageWakes = new Map<string, {
+  queued: () => void
+  send?: (text: string) => Promise<boolean>
+  interrupt?: () => Promise<void>
+}>()
 export const closing = new Set<string>()
 type Delivery = { text: string; toolId?: string }
 type Inbox = {
@@ -65,24 +69,30 @@ export async function withInbox<T>(agentId: string, action: () => Promise<T>): P
   finally { if (inboxLocks.get(agentId) === current) inboxLocks.delete(agentId) }
 }
 
-// A message for an agent whose run is in progress waits here; Codex
-// cannot take input mid-run, so the bridge sends it once the run ends.
 export async function enqueue($: EngineInterface, agentId: string, message: string, toolId?: string) {
   const text = cleanMessage(message)
-  const queued = await withInbox(agentId, async () => {
+  return withInbox(agentId, async () => {
     if (closing.has(agentId)) return false
-    if (!text) return true
+    if (!text) return 'queued'
     const inbox = await readInbox($, agentId)
-    if (toolId && inbox.toolIds?.includes(toolId)) return true
-    await $.store.set(`inbox:${agentId}`, {
-      ...inbox,
-      pending: [...inbox.pending, { text, toolId }],
-      toolIds: toolId ? [...(inbox.toolIds ?? []), toolId] : inbox.toolIds,
-    })
-    return true
+    if (toolId && inbox.toolIds?.includes(toolId))
+      return inbox.pending.some(entry => entry.toolId === toolId) ? 'queued' : 'handled'
+    const wake = messageWakes.get(agentId)
+    const toolIds = toolId ? [...(inbox.toolIds ?? []), toolId] : inbox.toolIds
+    // Reserve the tool ID before steering. Once Codex accepts it, a failed
+    // store write must not send a duplicate through Claude Code.
+    if (toolId && wake?.send) await $.store.set(`inbox:${agentId}`, { ...inbox, toolIds })
+    if (await wake?.send?.(text)) return 'steered'
+    try {
+      await $.store.set(`inbox:${agentId}`, { ...inbox, toolIds, pending: [...inbox.pending, { text, toolId }] })
+    } catch (error) {
+      if (toolId && wake?.send)
+        await $.store.set(`inbox:${agentId}`, inbox).catch(() => undefined)
+      throw error
+    }
+    messageWakes.get(agentId)?.queued()
+    return 'queued'
   })
-  if (queued) messageWakes.get(agentId)?.()
-  return queued
 }
 
 export async function drainInbox($: EngineInterface, agentId: string): Promise<string[]> {
