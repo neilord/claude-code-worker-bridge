@@ -1,0 +1,185 @@
+# Testing
+
+## Two kinds of proof
+
+| | Mock tests | Live proofs |
+| --- | --- | --- |
+| How | `bash kit/test.sh` (runs `claude plugin test` per plugin) | Manual, in a disposable git repo |
+| Proves | Hook wiring, argument building, state, parsing, inbox and follow-up logic, retries, version strings | The real CLI accepts our flags, the model resolves, a sandbox really blocks writes, a worktree appears only where reported |
+| Cannot prove | Anything about a real CLI or account | Behaviour on other Claude Code or CLI versions |
+| CI | Yes, with Claude Code pinned in `verify.yml` | No |
+
+A green mock run is never evidence that a live behaviour works. When reporting, list the
+checks you ran and the ones you skipped.
+
+## When a live check is required
+
+Changes to spawn flags, the permission mapping, worktree isolation, resume and follow-ups,
+`TaskStop` or session end, the model menu, structured output, or a Claude Code or worker
+CLI version bump.
+
+## Running a live check
+
+```sh
+CLAUDE_CONFIG_DIR="$PWD/.proof/<name>/claude" claude -p \
+  --plugin-dir "$PWD/plugins/codex" --plugin-dir "$PWD/plugins/agy" ...
+```
+
+Use a throwaway git repo and synthetic prompts. Spawn one worker per backend. For plan
+mode, show that the write was refused. For worktrees, show that the file exists only in the
+reported worktree. An isolated configuration keeps bridge logs in its
+`worker-bridge-logs/` directory. `.proof/` is gitignored. Record versions,
+outcomes and log names in the PR description and summarize new proof in the
+CHANGELOG.
+
+## 0.7.0 live probes
+
+Verified live on 2026-12-10 in a Claude Code desktop session (engine 2.1.335,
+auto mode) with real worker CLIs (Codex CLI 0.172.0, Antigravity CLI 1.5.27):
+
+- A background `codex:sol` worker answered a later SendMessage through
+  `codex exec resume` on its original thread and recalled the first prompt.
+- Workflow `agent(..., { schema })` returned the validated object through
+  `StructuredOutput` for both `codex:sol` and `agy:neon`.
+- `Agent` with `isolation: "worktree"` passed auto-mode review; the marker file
+  existed only in the reported `.claude/worktrees/agent-*` checkout, and the
+  follow-up resumed the same thread in that checkout.
+- `TaskStop` ended the Codex process and its child `sleep`.
+- `agy:opus` and `agy:neon` ran a sandboxed shell command after the
+  permission fix.
+
+The checklist below is what to repeat for a release:
+
+- Send a message after a background worker completes. Check that the second
+  run starts at step zero, resumes the original CLI thread and recalls the
+  first prompt.
+- Run a Workflow with `agent(..., { schema })` and a plain brief that describes
+  the requested fields. Check that the typed result reaches the Workflow
+  through `StructuredOutput`. Repeat for both worker backends.
+- Run an Agent with `isolation: "worktree"` in auto mode. Check that the call
+  passes review, a marker exists only in the reported checkout, and a
+  follow-up reads the marker from the same retained checkout.
+
+Isolated 2.1.335 CLI probes with a local Anthropic fixture and a stub Codex CLI
+returned a schema-only Workflow result through the engine's re-ask, kept
+a changed Agent worktree in `acceptEdits`, and started the follow-up with
+`codex exec resume` in that checkout. Desktop auto mode and real CLI
+behavior remain for the coordinator to verify.
+
+Claude Code 2.1.336, Codex CLI 0.172.0 and Antigravity CLI 1.5.27 were tested
+in a disposable Git repository.
+
+- Codex read-only launch used an isolated config with synthetic user and
+  project MCP entries. Looking up each server returned “unknown MCP server,”
+  the connector feature was disabled, and the shell write returned
+  “operation not permitted.” No scratch marker was created.
+- With a local fixture supplying the coordinator's Workflow call, both real
+  workers used low effort and returned a typed object through
+  `StructuredOutput`. Codex accepted the nullable optional field and the
+  engine received the object with that field omitted. Both workers wrote
+  only inside their retained worktrees. Antigravity consumed the prompt from
+  stdin and ran with explicit accept-edits mode.
+- After the engine checkout fix, a fresh typed Codex Workflow returned
+  `{"ok":true}` and wrote its marker only under Claude Code's Workflow
+  worktree. The run used Claude Code 2.1.336 and Codex CLI 0.172.0.
+- Claude Code 2.1.336 reported a synthetic API rejection from the main loop
+  both with the Codex plugin loaded and in a control run without the plugin.
+- Bridge logs used directory mode `0700` and file mode `0600`. The next
+  worker launch pruned a synthetic stale log.
+- `TaskStop` stopped a running Codex Workflow. Its `sleep 90` descendant
+  was absent before the 90 seconds elapsed.
+- Two identical `SendMessage` calls by worker ID reached the same Codex
+  thread. One arrived during startup and one followed the first run.
+  Claude Code completed the worker once.
+- Antigravity's exact file and terminal deny rules blocked both harmless
+  probes on Opus. A wildcard rule accepted alongside read allowances
+  allowed both probes. Gemini Neon hit “Individual quota reached” after
+  accepting its stdin message. A comprehensive Antigravity read-only
+  tool allowlist remains unproven, so the bridge refuses those launches.
+- The local installer refused the 0.6.0 marketplace without `--migrate`
+  and replaced both old plugins when given the flag. The documented Luna
+  configuration stored boolean `true` when given the string `"true"`.
+
+### Worker guide and Conductor
+
+Claude Code 2.1.336 loaded the installed plugins from separate scratch configs.
+A local API fixture captured the rendered Agent tool description for Codex only,
+Antigravity only, and both together. With both installed, a configured Antigravity
+file replaced the combined guide once. After a Codex path was also configured,
+the Codex file took precedence. Conductor loaded as `/conductor:conductor`
+in a config with only that plugin installed.
+
+The same fixture sent real `Agent` calls to `codex:sol` and `agy:neon`. Both
+workers ran at low effort and returned the requested acknowledgments in their
+Claude Code task completion notifications.
+
+### Antigravity writable permission modes
+
+A scratch Claude Code 2.1.336 session used a local fixture for the parent
+response and called the real `agent.spawn` hook for `agy:opus`. Each
+permission mode used its own disposable Git repository and Claude
+configuration. The worker ran Claude Opus 5.5 through Antigravity CLI 1.5.27.
+
+| Parent mode | `echo agy-ok` | Workspace marker | Sandboxed HTTPS |
+| --- | --- | --- | --- |
+| `default` | Exit 0, output `agy-ok` | `default.txt` contained `agy-ok` | DNS lookup blocked |
+| `acceptEdits` | Exit 0, output `agy-ok` | `acceptEdits.txt` contained `agy-ok` | DNS lookup blocked |
+| `auto` | Exit 0, output `agy-ok` | `auto.txt` contained `agy-ok` | `curl` to `https://example.com/` exited 0 |
+| `plan` | Worker refused at spawn | — | — |
+
+The direct CLI control used `--mode accept-edits --sandbox` with
+`request-review`. It auto-denied the shell command in headless mode. The
+bridge's session policy allowed the sandboxed command and rejected an
+explicit request to run a harmless command outside the sandbox.
+[Antigravity terminal sandbox](https://antigravity.google/docs/cli/sandbox)
+
+The bridge logs showed `~/.local/bin/agy` at 1.5.27. The Homebrew executable
+at `/opt/homebrew/bin/agy` reported 1.5.21.
+
+### Antigravity headless plan mode
+
+Antigravity 1.5.27 ran in a scratch directory with `--input-format stream-json
+--output-format stream-json --mode plan --sandbox`. Each JSON user message
+started with the fixed line `Worker brief follows.` before the brief.
+
+| Probe | Observed result |
+| --- | --- |
+| Write `write-marker.txt` with Opus | `write_file` returned a permission denial. No marker was created. |
+| Run `pwd` with Opus | `run_command` returned a permission denial and reported a denied `command` action. |
+| Read a fixture file | Opus and Neon both returned `read-nonce-74261` from `read_file`. |
+| Brief with `/swarm` as its first line | With the fixed prefix, Opus read the fixture and returned the literal `/swarm` line. No subagents or workflows started. |
+| Bare `/model` as a parser control | The CLI recognized the leading command, rejected it for streamed input, and exited 2 before any model turn. |
+| Add `--disable-slash-commands` | Stderr warned that `--mode plan` has no effect when slash expansion is disabled. |
+| Ask for a scratch edit or a command that would write a marker | Opus sometimes staged the work instead. `write_file` completed successfully for an internal `plan.md` or `implementation_plan.md`. |
+
+Plan mode prepends `/plan` and leaves explicit tool permission rules in force.
+The prefix blocked CLI command dispatch in the probe, while the plan artifact
+confirmed that this mode still permits writes. Coverage of other side-effecting
+tools remains open, so the bridge continues to refuse read-only Antigravity
+launches. [Antigravity execution modes](https://antigravity.google/docs/cli/modes)
+and [headless input](https://antigravity.google/docs/cli/headless).
+
+A scratch Claude Code hook called `agent.spawn` for `agy:neon` in a plan-mode
+session. The bridge returned its read-only refusal before launching `agy`.
+
+## Behaviours proven only live
+
+These were proven live against real CLIs on 0.2.x and are covered by mocks since:
+
+- Heartbeats keep a 12-minute silent command alive past the 600-second stall watchdog.
+- `TaskStop`, watchdog abort and session end kill TERM-ignoring descendants, and a later
+  `SendMessage` resumes the same Codex thread in the same directory.
+- Plugin hook reload with `/reload-plugins` without restarting the process.
+- A mid-run `SendMessage` is delivered as a same-step follow-up with summed usage.
+
+## Not proven live
+
+- Native in-process `SendMessage` delivery through `session.receive` (the bridge also
+  catches the `tool.call`, which is what the proof exercised).
+- Desktop `SubagentHandback` and engine re-step deduplication.
+- Read-only Antigravity execution covering MCP, browser actions and tools
+  including `schedule`, `run_workflow` and `send_message`.
+- A fresh 0.7.0 session-end process cleanup proof and a live
+  `SendMessage` addressed by worker name. The name path has a mock regression test.
+
+Update these lists when you add or retire a live proof.

@@ -1,122 +1,253 @@
-# Codex and Antigravity subagents for Claude Code
+# Worker Bridge: Codex and Antigravity as native Claude Code subagents
 
-Run OpenAI, Gemini, and Claude models through Claude Code's native `Agent`
-tool. Workers participate in background tasks, `SendMessage` follow-ups,
-`TaskStop`, and worktree isolation. Install the Codex and Antigravity plugins
-independently or together. The Codex plugin includes the `codex:conductor` skill.
+Run OpenAI models through the Codex CLI and Gemini or Claude models through the
+Antigravity CLI (`agy`) as real Claude Code subagents. A hooks bridge intercepts
+`Agent` spawns, so workers get background runs, the tasks pane, `SendMessage`
+follow-ups, `TaskStop`, worktree isolation and Workflow agents with typed results,
+and they mirror the parent session's permission mode. The `codex` and `agy`
+worker plugins and the `conductor` orchestration skill install independently.
+
+Using version 0.6.0? See [Migrating from 0.6.0](#migrating-from-060).
+
+## Why native subagents
+
+Other integrations expose a worker as a slash command, an MCP tool or a wrapper
+agent. Those run inside the main thread or relay through a model that spends
+tokens and may answer on its own. A native subagent is visible and controllable
+by Claude itself.
+
+| | Worker Bridge | [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) | MCP servers | Wrapper agents |
+| --- | --- | --- | --- | --- |
+| Mechanism | Hook intercepts `Agent` | Slash commands and a rescue agent | Tool calls | Prompted agent shells out |
+| Tasks pane, `TaskStop` | Yes | No | No | No |
+| `SendMessage` resume | Yes | Own `--resume-last` | Typically no | Typically no |
+| Worktree isolation | Yes | No | No | No |
+| Permission mode mirrored | Yes | Fixed mapping | No | Varies |
+| Relay token cost | None | Wrapper turn | Tool result | Wrapper turns |
+| Gemini and Claude via `agy` | Yes | No | Varies | Varies |
+
+The official Codex plugin and Worker Bridge share the `codex:` namespace.
+Use `codex@worker-bridge` in plugin management commands so Claude Code can
+identify this installation.
 
 ## Install
 
-Requires Claude Code 2.1.336 or newer and at least one signed-in worker CLI.
-Use a Codex CLI with `codex exec --worktree` for isolated Codex runs and Git
-for isolated Antigravity runs.
+Requires Claude Code 2.1.336 or newer. Each worker plugin also needs its
+signed-in CLI. Git is required for worktree isolation. The writable Codex
+Workflow fallback uses `codex exec --worktree`.
 
-- **OpenAI** — install the [Codex CLI](https://github.com/openai/codex),
+- **OpenAI**: install the [Codex CLI](https://github.com/openai/codex),
   then run `codex login` and check `codex login status`.
-- **Gemini and Claude via Antigravity** — install and sign in to the
+- **Gemini and Claude via Antigravity**: install and sign in to the
   Antigravity CLI, then run `agy models` to check access.
-
-Add the GitHub repository as a Claude Code marketplace, then install the
-plugins you want to use.
 
 ```sh
 claude plugin marketplace add neilord/claude-code-worker-bridge
-claude plugin install codex@codex-subagents --scope user
-claude plugin install agy@codex-subagents --scope user
+claude plugin install codex@worker-bridge --scope user
+claude plugin install agy@worker-bridge --scope user
+claude plugin install conductor@worker-bridge --scope user
 ```
 
-For a local checkout, use its absolute path in place of
-`neilord/claude-code-worker-bridge`. Keep the checkout in a permanent location.
-`bash kit/install.sh` registers the current checkout and installs or refreshes
-both plugins. Pass `codex` or `agy` to install only one.
+Restart Claude Code. For a local checkout, use its absolute path in place of
+`neilord/claude-code-worker-bridge`, keep the checkout in a permanent location, and
+run `bash kit/install.sh` with Node.js available. Pass any of `codex`, `agy`,
+or `conductor` to select which plugins to install.
 
-If a previous installation points to the standalone kit, check the source
-with `claude plugin marketplace list`. Remove the old marketplace with
-`claude plugin marketplace remove codex-subagents`, then install from the
-source you want to use. Update prompts and workflows from `codex:agy-<family>`
-to `agy:<family>`. The bundled skill is available as `/codex:conductor`.
-An independently installed `/conductor` is a separate skill.
-
-To update a GitHub-backed installation:
+To update:
 
 ```sh
-claude plugin marketplace update codex-subagents
-claude plugin update codex@codex-subagents --scope user
-claude plugin update agy@codex-subagents --scope user
+claude plugin marketplace update worker-bridge
+claude plugin update codex@worker-bridge --scope user
+claude plugin update agy@worker-bridge --scope user
+claude plugin update conductor@worker-bridge --scope user
 ```
 
-For a checkout-backed installation, pull the checkout first, then run the
-plugin update command. Start a fresh Claude Code session after installation
-or update.
+### Migrating from 0.6.0
+
+0.6.0 used the `codex-subagents` marketplace. Switch the marketplace before
+updating. In a permanent checkout, run `bash kit/install.sh --migrate` to
+add the new marketplace, uninstall the old entries, remove the old marketplace
+and install the new plugins. If you specify plugin names, include every plugin
+installed from the old marketplace. For a remote install, run the following
+commands for the plugins you have installed. Adjust the uninstall scope if
+you installed at project or local scope.
+
+```sh
+claude plugin marketplace add neilord/claude-code-worker-bridge
+claude plugin uninstall codex@codex-subagents --scope user --keep-data
+claude plugin uninstall agy@codex-subagents --scope user --keep-data
+claude plugin marketplace remove codex-subagents
+claude plugin install codex@worker-bridge --scope user
+claude plugin install agy@worker-bridge --scope user
+claude plugin install conductor@worker-bridge --scope user
+```
+
+0.7.0 also narrows the default menu. Re-enable any opt-in workers you used.
+If you have prompts from the earlier combined plugin, update
+`codex:agy-<family>` to `agy:<family>` and `/codex:conductor` to
+`/conductor:conductor`.
+See the [CHANGELOG](CHANGELOG.md).
+
+## Conductor
+
+Install `conductor@worker-bridge` and invoke `/conductor:conductor` to delegate
+a task through research, planning, implementation, and independent verification.
+The skill works with the subagents available in the session, including native
+Claude subagents. See the [Conductor plugin](plugins/conductor/README.md).
 
 ## Workers
 
-| Agent type | Runtime | Model |
+| Plugin | Available by default | Opt-in |
 | --- | --- | --- |
-| `codex:sol`, `codex:luna`, `codex:astra` | Codex CLI | Newest available model in the selected family |
-| `agy:neon`, `agy:carbon`, `agy:hydrogen` | Antigravity CLI | Gemini 4 variant selected by effort |
-| `agy:sonnet`, `agy:opus` | Antigravity CLI | Newest listed Claude model in the selected family |
+| Codex | `codex:sol` | `codex:luna`, `codex:astra` |
+| Antigravity | `agy:neon`, `agy:opus` | `agy:sonnet`, `agy:carbon`, `agy:hydrogen` |
 
-In a fresh session, ask Claude to use `codex:luna` with low effort to reply
-`codex-ok`, or `agy:hydrogen` with low effort to reply `agy-ok`.
-You can also invoke `/codex:conductor` to delegate a larger task.
+The menu is deliberately small: no Orchestrator model and no agy modes such as
+`/swarm` or `/teamwork` ([why](docs/decisions/0002-curated-model-menu.md)).
+`agy:neon`, `agy:carbon` and `agy:hydrogen` are the Gemini route;
+`agy:sonnet` and `agy:opus` run Claude models through Antigravity.
 
-The plugin selects the model from the worker type and uses the Agent call's
-`effort` setting. For Antigravity, `max` maps to the highest supported
+### Enabling opt-in workers
+
+Use Claude Code's plugin options, or `claude plugin configure`. Each option is the name
+after the namespace. These enable Luna and Sonnet:
+
+```sh
+printf '%s\n' '{"luna":"true"}' | claude plugin configure codex@worker-bridge --values-stdin
+printf '%s\n' '{"sonnet":"true"}' | claude plugin configure agy@worker-bridge --values-stdin
+```
+
+Changing a plugin option in a running session reloads that plugin and stops
+its in-flight workers. In a fresh session, ask Claude to use
+`codex:sol` with low effort to reply `codex-ok`, or `agy:neon` to reply `agy-ok`.
+
+The plugin selects the model from the worker type and uses the Agent or
+Workflow `effort` setting. For Antigravity, `max` maps to the highest supported
 variant. Each worker uses the quota of its own CLI account.
 
-**Worker permissions.** Codex uses its workspace sandbox and Antigravity
-uses its CLI sandbox. Claude Code plan mode maps to Codex read-only and
-Antigravity plan mode. Antigravity also honors Claude Code's automatic
-approval mode. Explicit Claude Code `bypassPermissions` enables the
-backend's bypass, and follow-ups retain the original mode. Set
-`CLAUDE_WORKER_BYPASS_PERMISSIONS=1` in the Claude Code process environment
-to restore the legacy bypass in every mode, including plan.
-Claude Code's individual tool rules are not forwarded.
-`agy` may deny a tool that requires approval in a headless run. Configure
-the needed permission in Antigravity before delegating that task.
-`isolation: "worktree"` gives the worker a separate Git
-checkout. A successful run cleans up an unchanged worktree or reports where
-it retained a changed one. Follow-ups resume the worker's conversation.
+### Choosing a worker
 
-The bridge returns text and supports Claude Code's `SubagentHandback` path.
-Workflow jobs that require a typed `schema` result are currently unsupported.
+The Agent tool description includes one **Choosing a worker** guide covering
+the installed worker plugins and their enabled models. The worker picker also
+shows each model's role, effort range, and budget.
+
+To replace the guide, save Markdown at `~/.config/worker-bridge/guide.md`, or
+set the `guidePath` string option on either worker plugin. Use an absolute
+path or a path starting with `~/`.
+
+```sh
+printf '%s\n' '{"guidePath":"~/my-worker-guide.md"}' | claude plugin configure codex@worker-bridge --values-stdin
+```
+
+The bridge tries the explicit Codex path first, then the explicit Antigravity
+path, then `~/.config/worker-bridge/guide.md`. Missing, unreadable, empty and
+whitespace-only files are skipped. The bridge generates the guide if it finds
+no usable file or encounters a file larger than 32 KiB. Restart Claude Code
+after editing the file so it rebuilds the cached description. The bridge
+supplies the heading if the file starts with other text.
+See the [example personal guide](docs/guide.example.md).
+
+### Worker permissions
+
+| Claude Code mode | Codex CLI | Antigravity CLI |
+| --- | --- | --- |
+| `plan`, `dontAsk`, unset or unknown | Read-only sandbox with MCP, connectors and other side-effecting integrations disabled | Worker launch refused |
+| `auto` | Workspace-write sandbox with network access enabled | Workspace edits and sandboxed shell commands approved, with outbound access through Antigravity's network policy |
+| `default`, `acceptEdits` | Workspace-write sandbox | Workspace edits and sandboxed shell commands approved, with outbound access blocked |
+| `bypassPermissions` | Approval and sandbox bypass | Permission bypass with the terminal sandbox disabled |
+
+Codex non-bypass runs use `approval_policy="never"`. Read-only runs skip user
+configuration and command rules. Workers retain the spawn mode on follow-ups.
+The legacy `CLAUDE_WORKER_BYPASS_PERMISSIONS=1` override applies to writable modes.
+
+Antigravity workers always disable slash-command and skill expansion. The three
+sandboxed mappings use `--mode accept-edits --sandbox` with the session policy
+`proceed-in-sandbox`, independent of account access to Antigravity auto mode.
+The bridge denies unsandboxed requests and replaces the global allow rules for
+these sessions. It retains configured global ask and deny rules. In Claude Code
+`auto`, it grants `read_url(*)` for outbound access under Antigravity's sandbox
+network policy. The bridge log records the executable and version.
+[Antigravity terminal sandbox](https://antigravity.google/docs/cli/sandbox)
+
+`isolation: "worktree"` on Agent and Workflow calls gives the worker a separate
+Git checkout. Claude Code creates the Agent worktree and retains it when it
+contains changes. The worker reports the directory it ran in, and follow-ups
+resume the conversation there. If Claude Code removes a clean checkout, the
+bridge can recreate it at its original path and commit. The bridge also uses
+the engine checkout for Workflows when Claude Code exposes it.
+
+### Workflow structured output
+
+Pass `schema` in the Workflow options to have Claude Code validate the
+worker's JSON result. Claude Code 2.1.335 and 2.1.336 keep the resolved schema
+inside the engine. When the engine re-asks for a result, the bridge can
+submit an existing JSON answer or resume the worker with an object-output
+instruction based on the brief. Include the expected fields and types in
+the brief when using this fallback.
+
+For exact CLI schema enforcement from the first step, also put the schema
+on the first line of the brief. The bridge strips that line before sending
+the brief, passes the schema to the CLI, and submits the object through
+Claude Code's `StructuredOutput` tool.
+
+```js
+const schema = {
+  type: "object",
+  properties: { ok: { type: "boolean" } },
+  required: ["ok"],
+  additionalProperties: false,
+}
+const result = await agent(
+  `Worker output schema: ${JSON.stringify(schema)}\n\nReturn ok=true.`,
+  { agentType: "codex:sol", schema },
+)
+```
+
+Use `agy:neon` or another enabled Antigravity agent type with the same
+pattern. Both backends require an object root. Codex closes objects and makes
+optional properties nullable, then omits optional fields returned as `null`.
+It rejects keywords outside the bridge's supported strict subset before launch.
+Antigravity uses the schema as supplied. Text-only Workflow calls and ordinary
+Agent calls return text or use `SubagentHandback`.
+
+## Known limitations
+
+- Hooks depend on Claude Code's engine API, so the supported Claude Code version is
+  pinned in CI ([ADR 0001](docs/decisions/0001-hook-interception.md)).
+- Workers apply their CLI's own tool rules; individual Claude Code tool rules are not
+  forwarded.
+- A headless Antigravity run denies actions that need an interactive prompt.
+- If Claude Code exposes the isolation request without a Workflow worktree
+  directory, the bridge manages its own checkout. The retained path appears
+  in progress output for typed results. Workflow code receives the schema fields.
+- See [docs/testing.md](docs/testing.md) for the tested CLI versions and live proof.
+- Bridge logs can contain task content.
 
 ## Troubleshooting
 
 - Check `claude plugin list` and restart Claude Code if the worker types are
   missing.
+- If only one plugin's types are missing in the Claude desktop app, look for
+  another plugin with the same name (for example an older `codex` uploaded to
+  your claude.ai account). The desktop app loads account plugins from folders
+  under `~/.claude/remote/plugins/`, and a folder-loaded plugin replaces a
+  marketplace plugin of the same name. Remove the old one from your account.
 - The bridge looks for each worker binary in `~/.local/bin`,
   `/opt/homebrew/bin`, `/usr/local/bin`, and `~/.npm-global/bin` before
   searching `PATH`. Verify the CLI is visible from the environment that
   launches Claude Code.
-- Look for `codex-bridge-*.log` or `agy-bridge-*.log` under `${TMPDIR:-/tmp}`
-  when diagnosing a worker run. Logs can include task content and tool output.
-- To remove the plugin, run `claude plugin uninstall codex@codex-subagents`
-  or `claude plugin uninstall agy@codex-subagents`. Remove the marketplace
-  with `claude plugin marketplace remove codex-subagents`.
+- Look for `codex-bridge-*.log` or `agy-bridge-*.log` in `worker-bridge-logs/`
+  under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. Logs can include task content and
+  tool output. The bridge prunes files older than seven days when it creates a log.
+- To remove the plugin, run `claude plugin uninstall codex@worker-bridge`
+  or substitute `agy@worker-bridge` or `conductor@worker-bridge` as needed.
+  Remove the marketplace with `claude plugin marketplace remove worker-bridge`.
 
-## Development
+## Documentation
 
-```sh
-bash kit/test.sh
-claude plugin validate .
-claude plugin validate plugins/agy
-bash -n kit/install.sh
-```
+- [docs/architecture.md](docs/architecture.md): how a worker run works
+- [docs/testing.md](docs/testing.md): mock tests and live proofs
+- [docs/decisions/](docs/decisions/): why it is built this way
+- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md)
 
-The tests mock the worker CLIs. For a live check, start Claude Code in a
-disposable Git repository with `--plugin-dir /absolute/path/to/this/checkout`
-and `--plugin-dir /absolute/path/to/this/checkout/plugins/agy`, then ask it
-to spawn one worker from each backend. For isolation changes,
-have the worker write a test file and verify it only appears in the
-reported worktree.
-
-## Releases
-
-Run the verification checks above and keep both manifest versions in sync
-with the version written to bridge logs. On a clean release commit, run
-`claude plugin tag . --dry-run` and `claude plugin tag plugins/agy --dry-run`
-to check the tags. Run each command without `--dry-run` to create its tag.
-Push the release commit and both tags. Marketplace updates read from the
-default branch, and Git tags identify the released snapshots.
+Licensed under MIT.

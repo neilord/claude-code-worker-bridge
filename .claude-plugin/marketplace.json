@@ -1,11 +1,45 @@
 {
-  "name": "codex-subagents",
-  "owner": { "name": "neilord" },
+  "name": "worker-bridge",
+  "owner": {
+    "name": "neilord"
+  },
   "metadata": {
     "description": "Native Claude Code subagents powered by Codex and Antigravity."
   },
   "plugins": [
-    { "name": "codex", "source": "./" },
-    { "name": "agy", "source": "./plugins/agy" }
+    {
+      "name": "codex",
+      "source": "./plugins/codex",
+      "description": "Run OpenAI models as native Claude Code subagents through the Codex CLI.",
+      "keywords": [
+        "codex",
+        "openai",
+        "subagents",
+        "claude-code",
+        "worktree"
+      ],
+      "category": "integrations"
+    },
+    {
+      "name": "agy",
+      "source": "./plugins/agy",
+      "description": "Run Gemini and Claude models as native Claude Code subagents through the Antigravity CLI.",
+      "keywords": [
+        "antigravity",
+        "agy",
+        "gemini",
+        "subagents",
+        "claude-code",
+        "worktree"
+      ],
+      "category": "integrations"
+    },
+    {
+      "name": "conductor",
+      "source": "./plugins/conductor",
+      "description": "Coordinate research, implementation, and independent verification with Claude Code subagents.",
+      "keywords": ["conductor", "subagents", "claude-code"],
+      "category": "productivity"
+    }
   ]
 }

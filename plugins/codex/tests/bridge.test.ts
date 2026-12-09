@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { EngineInterface } from 'claude-code'
-import { progressOf, runCodex, stopActiveRuns } from '../plugins/agy/hooks/bridge'
+import { progressOf, runCodex, stopActiveRuns } from '../hooks/bridge'
 
 // One controllable child read and a fake interval clock; no real minute waits.
 function fixture(backend: 'codex' | 'agy' = 'codex') {
@@ -41,8 +41,8 @@ function fixture(backend: 'codex' | 'agy' = 'codex') {
   } as unknown as EngineInterface
   const controller = new AbortController()
   const threads: string[] = []
-  const argv = backend === 'agy' ? ['agy', '-p', 'private prompt'] : ['codex', 'exec', '--json', '-']
-  const stream = runCodex($, argv, 'prompt', '/scratch', controller.signal, '/bridge.log', 'test', async t => { threads.push(t) }, undefined, backend)
+  const argv = backend === 'agy' ? ['agy', '--input-format', 'stream-json'] : ['codex', 'exec', '--json', '-']
+  const stream = runCodex($, argv, 'private prompt', '/scratch', controller.signal, '/bridge.log', 'test', async t => { threads.push(t) }, undefined, backend)
   const events = (...rows: any[]) => send({ done: false, value: { stream: 'stdout', text: rows.map(x => JSON.stringify(x)).join('\n') + '\n' } })
   const advance = async () => { now += 60000; tick?.(); await Promise.resolve() }
   return { stream, controller, logs, threads, events, send, advance, state: () => ({ pulls, returns, cancelled }) }
@@ -128,7 +128,7 @@ test('the Antigravity command header omits the prompt', async () => {
   await settle()
   f.send({ done: true, value: { code: 0, signal: null } })
   await next
-  expect(f.logs.at(-1)).toContain('$ agy -p [prompt omitted]')
+  expect(f.logs.at(-1)).toContain('$ agy --input-format stream-json')
   expect(f.logs.at(-1)).not.toContain('private prompt')
 })
 

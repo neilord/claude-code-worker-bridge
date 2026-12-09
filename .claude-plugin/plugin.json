@@ -1,7 +1,0 @@
-{
-  "name": "codex",
-  "version": "0.6.0",
-  "description": "Run OpenAI models as native Claude Code subagents through the Codex CLI.",
-  "license": "MIT",
-  "author": { "name": "neilord" }
-}

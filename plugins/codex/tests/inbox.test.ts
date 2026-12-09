@@ -12,13 +12,21 @@ function host(on: On, rows: Row[], hold = false, check?: (e: any, store: Map<str
   const gate = new Promise<void>(resolve => { release = resolve })
   on('store.get', ($, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', ($, e) => (store.set(e.key, e.value), { value: undefined }) as never)
-  on('env.get', () => ({ value: undefined }) as never)
+  const names = new Map<string, string>()
+  on('agent.list', () => ({
+    value: [...store.keys()].filter(key => key.startsWith('agent:')).map(key => {
+      const id = key.slice('agent:'.length)
+      return { id, name: names.get(id) ?? id, type: 'codex:sol', status: 'running' }
+    }),
+  }) as never)
+  on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }) as never)
   on('fs.exists', () => ({ value: false }) as never)
   on('fs.write', ($, e) => (logs.push(e.text), { value: undefined }) as never)
-  on('agent.list', () => ({ value: [] }) as never)
   on('session.receive', ($, e) => { deliveries.push(e); return { text: e.text } })
   on('session.messages', ($, e) => ({ value: e.as === 'api' ? api : rows.map(r => ({ ...r, toolUses: [] })) }) as never)
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '{"models":[]}', stderr: '' } }) as never)
+  on('process.run', ($, e) => ({
+    value: { exitCode: 0, stdout: e.argv[3] === 'worker-bridge-log' ? `${e.argv[4]}/${e.argv[5]}.fixture.log` : '{"models":[]}', stderr: '' },
+  }) as never)
   on('process.spawn', async function* ($, e) {
     check?.(e, store)
     started()
@@ -28,8 +36,8 @@ function host(on: On, rows: Row[], hold = false, check?: (e: any, store: Map<str
     yield { stream: 'stdout' as const, text: JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 7 } }) + '\n' }
     return { value: outcome } as never
   })
-  const seed = (id: string) => store.set(`agent:${id}`, { family: 'luna', thread: 'saved-thread', answer: 'old answer' })
-  return { store, runs, deliveries, logs, release, running, seed, api }
+  const seed = (id: string) => store.set(`agent:${id}`, { family: 'sol', thread: 'saved-thread', answer: 'old answer' })
+  return { store, runs, deliveries, logs, release, running, seed, api, names }
 }
 const turn = ($: any, id: string, index = 0) => $.turn.step({ turnId: 'inbox-turn', index, model: 'claude', messageCount: 1, agentId: id })
 async function drain(stream: any) {
@@ -45,7 +53,7 @@ test('mid-run receive wakes thinking and the same step runs queued messages in o
   await h.running
   expect(h.runs.length).toBe(1)
   const wrapped = 'The coordinator sent a message while you were working:\nFollow up one.'
-  expect(await $.session.receive({ agentId: id, origin: { kind: 'coordinator' }, text: wrapped })).toEqual({ text: wrapped })
+  expect((await $.session.receive({ agentId: id, origin: { kind: 'coordinator' }, text: wrapped })).consumed).toContain('worker inbox')
   expect((await waiting).value).toEqual({ kind: 'thinking', index: 0, text: 'Message received; it will be sent when the current run finishes.\n' })
   await $.session.receive({ agentId: id, origin: { kind: 'peer' }, text: 'A peer session sent a message while you were working:\nFollow up two.' })
   h.release()
@@ -55,7 +63,7 @@ test('mid-run receive wakes thinking and the same step runs queued messages in o
   expect(h.runs[1].input).toBe('Follow up one.\n\nFollow up two.')
   expect(h.runs[1].argv.slice(1, 3)).toEqual(['exec', 'resume']); expect(h.runs[1].argv).toContain('saved-thread')
   expect(result.result.usage).toEqual(expect.objectContaining({ input_tokens: 120, output_tokens: 14, cache_read_input_tokens: 80 }))
-  expect(h.store.get(`inbox:${id}`)).toEqual([])
+  expect(h.store.get(`inbox:${id}`)).toEqual(expect.objectContaining({ pending: [] }))
   expect(h.logs.join('\n')).toContain('follow-up of 2 message(s)')
   const report = result.result.toolUses[0].input.message
   expect(report).toContain('fresh answer'); expect(report).toContain('**Follow-up:** Follow up one.')
@@ -66,26 +74,48 @@ test('mid-run receive wakes thinking and the same step runs queued messages in o
   expect(h.logs.join('\n')).toContain('re-asked; messageCount 1')
 })
 
-test('SendMessage to a running agent is captured, sent as a follow-up, and not repeated from the transcript', async ($, on) => {
+test('SendMessage resolves a running worker by name and ID and consumes each delivery once', async ($, on) => {
   const id = 'inbox-sendmessage', rows: Row[] = [{ role: 'user', text: 'Initial task.' }]
   const h = host(on, rows, true); h.seed(id)
-  on('tool.call', () => ({ result: { text: 'queued' } }) as never)
+  let coreDeliveries = 0
+  on('tool.call', () => { coreDeliveries++; return { result: { text: 'queued' } } as never })
+  h.names.set(id, 'my-worker')
   on('tool.list', () => ({ value: [{ name: 'SubagentHandback', description: '', mcp: false }] }) as never)
   const stream = turn($, id), waiting = stream.next()
   await h.running
-  await $.tool.call({ tool: 'SendMessage', to: `${id} [ab12cd]`, message: 'Add MIDRUN-OK.' } as never)
+  await $.tool.call({ tool: 'SendMessage', to: 'my-worker [ab12cd]', message: 'Add MIDRUN-OK.', tool_use_id: 'delivery-1' } as never)
   expect((await waiting).value).toEqual(expect.objectContaining({ kind: 'thinking' }))
+  await $.tool.call({ tool: 'SendMessage', to: id, message: 'Add MIDRUN-OK.', tool_use_id: 'delivery-2' } as never)
+  expect(coreDeliveries).toBe(0)
   h.release()
   const result = await drain(stream)
-  expect(h.runs.map(r => r.input)).toEqual(['Initial task.', 'Add MIDRUN-OK.'])
+  expect(h.runs.map(r => r.input)).toEqual(['Initial task.', 'Add MIDRUN-OK.\n\nAdd MIDRUN-OK.'])
   expect(h.runs[1].argv.slice(1, 3)).toEqual(['exec', 'resume'])
   expect(h.runs[1].argv).toContain('saved-thread')
   expect(result.result.toolUses[0].input.message).toContain('**Follow-up:** Add MIDRUN-OK.')
   rows.push({ role: 'assistant', text: 'old answer' })
-  h.api.push({ role: 'assistant', content: [{ type: 'text', text: 'old answer' }] }, { role: 'user', content: [{ type: 'text', text: 'The coordinator sent a message while you were working:\nAdd MIDRUN-OK.\n\nAddress this before completing your current task.' }] })
   await drain(turn($, id, 1))
   expect(h.runs.length).toBe(2)
   expect(h.logs.join('\n')).toContain('re-asked; messageCount 1')
+})
+
+test('SendMessage goes to core once the final inbox drain has closed', async ($, on) => {
+  const id = 'inbox-closing'
+  const h = host(on, [{ role: 'user', text: 'Initial task.' }])
+  h.seed(id)
+  let delivered: unknown
+  on('tool.call', { tool: 'SendMessage' }, ($, e) => {
+    delivered = e.message
+    return { result: { text: 'queued by core' } }
+  })
+  const stream = turn($, id)
+  for (let chunk = await stream.next(); !chunk.done; chunk = await stream.next()) {
+    if (chunk.value.kind !== 'text') continue
+    await $.tool.call({ tool: 'SendMessage', to: id, message: 'Late follow-up.', tool_use_id: 'late-1' } as never)
+  }
+  expect(delivered).toBe('Late follow-up.')
+  expect(h.store.get(`inbox:${id}`)).toEqual(expect.objectContaining({ pending: [] }))
+  expect(h.runs).toHaveLength(1)
 })
 
 test('idle delivery in both receive and trailing rows is sent once', async ($, on) => {
@@ -94,7 +124,7 @@ test('idle delivery in both receive and trailing rows is sent once', async ($, o
   await $.session.receive({ agentId: id, origin: { kind: 'coordinator' }, text: '  The coordinator sent a message while you were working :\nFollow up.  ' })
   await drain(turn($, id))
   expect(h.runs[0].input).toBe('Follow up.')
-  expect(h.store.get(`inbox:${id}`)).toEqual([])
+  expect(h.store.get(`inbox:${id}`)).toEqual(expect.objectContaining({ pending: [] }))
 })
 
 test('unrelated receive passes through unchanged without an inbox', async ($, on) => {
@@ -110,7 +140,7 @@ test('unrelated receive passes through unchanged without an inbox', async ($, on
 
 test('a fresh module-memory lookup consumes a persisted inbox before starting the worker', async ($, on) => {
   const id = 'inbox-restored', h = host(on, [{ role: 'assistant', text: 'old answer' }], false, (e, store) => {
-    expect(store.get(`inbox:${id}`)).toEqual([])
+    expect(store.get(`inbox:${id}`)).toEqual(expect.objectContaining({ pending: [] }))
     expect(e.input).toBe('Restored delivery.')
   }); h.seed(id)
   // Only persistent state exists for this id, as after module reload.
@@ -119,10 +149,14 @@ test('a fresh module-memory lookup consumes a persisted inbox before starting th
 })
 
 test('concurrent receives do not overwrite each other', async ($, on) => {
-  const id = 'inbox-concurrent', h = host(on, [{ role: 'assistant', text: 'old answer' }]); h.seed(id)
-  await Promise.all(['First.', 'Second.', 'Third.'].map(text => $.session.receive({ agentId: id, origin: { kind: 'coordinator' }, text })))
-  await drain(turn($, id))
-  expect(h.runs[0].input).toBe('First.\n\nSecond.\n\nThird.')
+  const id = 'inbox-concurrent', h = host(on, [{ role: 'user', text: 'Initial work.' }], true); h.seed(id)
+  const stream = turn($, id), waiting = stream.next()
+  await h.running
+  await Promise.all(['First.', 'Second.', 'First.'].map(text => $.session.receive({ agentId: id, origin: { kind: 'coordinator' }, text })))
+  await waiting
+  h.release()
+  await drain(stream)
+  expect(h.runs[1].input).toBe('First.\n\nSecond.\n\nFirst.')
 })
 
 
@@ -135,8 +169,9 @@ test('failed runs retain their mid-run inbox without starting a follow-up', asyn
   h.release()
   const result = await drain(stream)
   expect(h.runs.length).toBe(1)
-  expect(h.store.get(`inbox:${id}`)).toEqual(['Pending follow-up.'])
-  expect(h.store.has(`seen:${id}`)).toBe(false)
+  expect(h.store.get(`inbox:${id}`)).toEqual(expect.objectContaining({
+    pending: [expect.objectContaining({ text: 'Pending follow-up.' })],
+  }))
   expect(result.result.answer).toContain('Codex exited 1')
 })
 
@@ -150,19 +185,30 @@ test('stopped runs retain their mid-run inbox without starting a follow-up', asy
   h.release()
   const result = await drain(stream)
   expect(h.runs.length).toBe(1)
-  expect(h.store.get(`inbox:${id}`)).toEqual(['Pending follow-up.'])
-  expect(h.store.has(`seen:${id}`)).toBe(false)
+  expect(h.store.get(`inbox:${id}`)).toEqual(expect.objectContaining({
+    pending: [expect.objectContaining({ text: 'Pending follow-up.' })],
+  }))
   expect(result.result.answer).toContain('Codex stopped')
 })
 
 
-test('API-only queued delivery strips the trailer, deduplicates and is marked seen', async ($, on) => {
+test('API deliveries with identical text remain separate and each transcript occurrence is consumed once', async ($, on) => {
   const id = 'inbox-api', h = host(on, [{ role: 'assistant', text: 'old answer' }]); h.seed(id)
   const text = 'The coordinator sent a message while you were working:\nAPI delivery.\n\nAddress this before completing your current task.'
   h.api.push({ role: 'assistant', content: [] }, { role: 'user', content: [{ type: 'text', text }, { type: 'text', text }] })
   await drain(turn($, id))
-  expect(h.runs[0].input).toBe('API delivery.')
-  expect(h.store.get(`seen:${id}`)).toEqual(['API delivery.'])
+  expect(h.runs[0].input).toBe('API delivery.\n\nAPI delivery.')
   await drain(turn($, id, 1))
   expect(h.runs.length).toBe(1)
+})
+
+test('SendMessage captures a running agent before its CLI installs a wake handler', async ($, on) => {
+  const id = 'inbox-starting', rows: Row[] = [{ role: 'user', text: 'Initial task containing yes.' }]
+  const h = host(on, rows); h.seed(id)
+  on('tool.call', () => ({ result: { text: 'queued' } }) as never)
+  h.names.set(id, 'starting-worker')
+  await $.tool.call({ tool: 'SendMessage', to: 'starting-worker', message: 'yes', tool_use_id: 'startup-1' } as never)
+  await $.tool.call({ tool: 'SendMessage', to: id, message: 'yes', tool_use_id: 'startup-2' } as never)
+  await drain(turn($, id))
+  expect(h.runs[0].input).toBe('yes\n\nyes\n\nInitial task containing yes.')
 })

@@ -1,0 +1,35 @@
+name: Bug report
+description: A worker misbehaves or an install fails
+labels: [bug]
+body:
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `claude --version`, the plugin version, and the worker CLI version
+    validations: { required: true }
+  - type: dropdown
+    id: plugin
+    attributes:
+      label: Plugin
+      options: [codex, agy, both]
+    validations: { required: true }
+  - type: input
+    id: agent
+    attributes:
+      label: Agent type, effort and permission mode
+      placeholder: codex:sol, low, plan
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behaviour
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: log
+    attributes:
+      label: Log excerpt
+      description: From `codex-bridge-*.log` or `agy-bridge-*.log`. Remove task content and secrets first.

@@ -1,22 +1,59 @@
-# Working on this plugin
+# AGENTS.md
 
-- `plugins/agy/hooks/bridge.ts` handles both worker CLIs, including
-  streaming, persistence, worktrees, and follow-ups. Each plugin's
-  `hooks/register.ts` selects the backend for that plugin's agent namespace.
-- `tests/` and `plugins/agy/tests/` use Claude Code's plugin test runner with
-  mocked worker CLIs.
-- `skills/conductor/SKILL.md` is the bundled Claude Code skill.
-- [README.md](README.md) owns installation, worker behavior, and verification.
-  The `NOTES-0.2.*.md` files record historical test runs.
+Claude Code plugin marketplace `worker-bridge` with `codex` (Codex CLI workers),
+`agy` (Antigravity CLI workers), and the standalone `conductor` skill. One hooks bridge,
+`src/bridge.ts`, intercepts `Agent` spawns so the CLIs behave as native subagents.
+TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
 
-Run `bash kit/test.sh`, `claude plugin validate .`,
-`claude plugin validate plugins/agy`, and
-`bash -n kit/install.sh` from the root. Distinguish mock tests from live
-provider checks when reporting results. Use a disposable repository for
-live worktree checks.
+## Commands (repo root)
 
-Claude Code generates `.claude-plugin/types/` locally for editor and
-typechecking support. Keep generated types, worker logs, and local proof
-artifacts out of Git. Use synthetic prompts and paths in fixtures.
+| Task | Command |
+| --- | --- |
+| Bridge tests (mocked worker CLIs) | `bash kit/test.sh` |
+| Copy `src/bridge.ts` into both plugins | `bash scripts/sync-bridge.sh` |
+| Check the copies are in sync | `bash scripts/sync-bridge.sh --check` |
+| Docs and version checks | `bash scripts/check-docs.sh` |
+| Validate manifests | `claude plugin validate --strict .`, then `plugins/codex`, `plugins/agy`, and `plugins/conductor` |
+| Shell syntax | `for s in kit/*.sh scripts/*.sh; do bash -n "$s"; done` |
+| Typecheck (local only) | `npx -y -p typescript tsc --noEmit` (needs locally generated `.claude-plugin/types/`) |
+| Install a checkout locally | `bash kit/install.sh [--migrate] [codex\|agy\|conductor ...]` |
 
-Use the [release checks](README.md#releases) to verify both plugin versions.
+## Rules you cannot infer from the code
+
+- **Offline is not live.** `kit/test.sh` mocks the worker CLIs. It never proves a real
+  Codex or Antigravity run, a model, a sandbox or a worktree. Say which checks you ran
+  and which you skipped. Changes to spawn, permissions, worktrees, follow-ups or the model
+  menu need a live check ([docs/testing.md](docs/testing.md)).
+- **Never hand-edit `plugins/*/hooks/bridge.ts`.** Edit `src/bridge.ts`, then run
+  `bash scripts/sync-bridge.sh` ([ADR 0004](docs/decisions/0004-shared-bridge-copied-per-plugin.md)).
+- **Versions move together.** All `plugin.json` versions equal `VERSION` in
+  `src/bridge.ts`, and each bump has a CHANGELOG entry. `scripts/check-docs.sh` enforces it.
+- **Permissions mirror the parent mode.** Never widen a worker's permissions beyond the
+  mapping in the README. A change to the mapping needs an ADR
+  ([ADR 0005](docs/decisions/0005-read-only-workers.md)).
+- **The model menu is closed.** Defaults are `codex:sol`, `agy:neon`, `agy:opus`; the rest
+  are opt-in. No Orchestrator model and no agy modes such as `/swarm` or `/teamwork`
+  ([ADR 0002](docs/decisions/0002-curated-model-menu.md)).
+- **Owner-only actions:** tagging, releases and pushing. Do not run them.
+- **Never commit** `.claude-plugin/types/` (generated), `.proof/` (local live-proof
+  output) or bridge logs (`*-bridge-*.log`, which can contain task content).
+- Fixtures and prompts are synthetic. No real paths, accounts or secrets.
+- Code and CI outrank these files. If one disagrees with them, follow the code and fix
+  the file in the same change.
+- Comments explain why, not history. Open work goes in an issue, not a `TODO`.
+- One home per fact: README owns usage, `docs/` owns design and testing, the CHANGELOG
+  owns history. A new top-level doc needs an ADR.
+
+## Where to look
+
+| Need | Open |
+| --- | --- |
+| Install, menus, permissions, limitations | [README.md](README.md) |
+| How a worker run works | [docs/architecture.md](docs/architecture.md) |
+| Mock vs live proof, running a live check | [docs/testing.md](docs/testing.md) |
+| Why it is built this way | [docs/decisions/](docs/decisions/) |
+| Release history | [CHANGELOG.md](CHANGELOG.md) |
+| Contributing, security reports | [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) |
+| Bridge source | `src/bridge.ts` (per-plugin entry: `plugins/*/hooks/register.ts`) |
+| Engine API types | `.claude-plugin/types/claude-code/index.d.ts` (generated, local) |
+| Conductor skill | `plugins/conductor/skills/conductor/SKILL.md` |

@@ -1,0 +1,90 @@
+# Changelog
+
+## 0.7.0
+
+Unreleased.
+
+- **Breaking** — The marketplace is now `worker-bridge`. Install
+  `codex@worker-bridge` and `agy@worker-bridge` from the new marketplace.
+- **Breaking** — The default menu contains `codex:sol`, `agy:neon`, and
+  `agy:opus`. Enable Luna, Astra, Sonnet, Carbon, and Hydrogen through the
+  corresponding Claude Code plugin options.
+- The worker plugins ship as standalone packages with synchronized copies of the
+  bridge. Conductor moves to `conductor@worker-bridge` and works with any
+  available subagent backend. Invoke it with `/conductor:conductor`.
+- Worker descriptions now include roles, effort ranges, and budgets. The Agent
+  tool combines enabled workers into one guide with a Markdown override.
+- Worker hook failures fail closed. Claude Code's own step errors propagate.
+- Completed workers reuse their CLI thread when Claude Code re-enters the
+  spawn hook for `SendMessage`.
+- Workflows can submit typed results on the engine's re-ask when the schema
+  stays private. A prompt header enables exact CLI schema enforcement.
+- Agent worktree isolation preserves auto-mode-reviewed inputs and uses
+  Claude Code's checkout for the initial run and follow-ups.
+- Workflow workers honor worktree isolation and effort. A live Codex probe
+  returned typed output and wrote only in Claude Code's Workflow worktree.
+  Codex converts optional fields for strict structured output and bounds
+  handback retries.
+- Codex read-only workers disable MCP and connectors. Antigravity refuses
+  read-only launches.
+- Antigravity workspace edits and sandboxed commands now work in Claude Code
+  `default`, `acceptEdits`, and `auto` without account access to Antigravity
+  auto mode. The bridge logs the Antigravity executable and version. Live
+  Opus probes verified all three mappings and plan-mode refusal.
+- Running workers accept messages addressed by name as well as ID and deliver
+  repeated text when it was sent more than once.
+- Antigravity reads briefs from stdin and keeps changed worktrees under the
+  repository. Both backends use private logs with seven-day retention.
+- The coordinator's desktop re-check of resume, schema-only Workflows and
+  auto-mode worktrees is pending. [Live checks](docs/testing.md)
+
+### Migrating from 0.6.0
+
+Run `bash kit/install.sh --migrate` from a permanent checkout, or follow the
+[remote migration steps](README.md#migrating-from-060). This replaces old
+`codex-subagents` registrations with `worker-bridge`.
+
+## 0.6.0
+
+- Split Codex and Antigravity into independently installable plugins under the
+  `codex-subagents` marketplace. Antigravity workers use the `agy:*` namespace.
+
+## Earlier releases (historical, from the pre-split Codex plugin)
+
+These entries predate the `worker-bridge` marketplace. They record the then-current
+`codex-subagents` plugin, versioned 0.2.x. Proof logs were local and are not kept.
+
+### 0.2.11
+
+- `SendMessage` to a running worker is caught at `tool.call`, queued in a per-agent inbox
+  and woken as `thinking`. After each successful run the bridge drains the inbox and
+  resumes the same Codex thread in the same step, appending `**Follow-up:**` sections.
+  Usage is summed over all runs. Failed or stopped runs do not drain the inbox.
+- The step is split into `runOnce` and `relay`; each run gets its own log suffix.
+- Checks: mock suite passed. Live: a background `codex:luna` run received a mid-run
+  message and returned a combined answer with one resumed thread. Desktop
+  `SubagentHandback`, live `TaskStop` and live worktrees were not re-tested.
+
+### 0.2.10
+
+- `session.receive` records deliveries to the plugin's agents in a persisted inbox and
+  always calls `next(e)`. A step consumes the inbox before its run; an active run yields
+  "Message received; it will be sent when the current run finishes."
+- Checks: 29 mock tests passed. Not proven live: the native engine did not invoke
+  `session.receive` in the scripted runs, which led to the `tool.call` catch in 0.2.11.
+
+### 0.2.9
+
+- A `thinking` heartbeat every 60 seconds keeps the engine's stall watchdog from firing
+  during silent commands. Progress events are clipped and summarised; the final answer is
+  the full last agent message.
+- The thread and managed worktree are saved as soon as `thread.started` arrives, so a
+  stopped run can be resumed with `codex exec resume`.
+- Process cleanup kills the process group and descendants (TERM, then KILL) on abort,
+  stream return and session end.
+- Logs are flushed incrementally and bounded; failures take precedence over partial
+  answers; a startup barrier stops the first subagent turn racing the spawn hook.
+- Checks: 24 mock tests passed. Live on Claude Code 2.1.284 and 2.1.295: `TaskStop`,
+  watchdog abort and session end left no descendants and resumed the same thread; a
+  745-second silent command completed with 12 heartbeats; `/reload-plugins` applied a
+  hook change without a restart.

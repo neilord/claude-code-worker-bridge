@@ -1,0 +1,12 @@
+# Decision records
+
+Write one for a hard-to-reverse choice about structure, an interface, a dependency or
+security behaviour. Everything else belongs in code, tests or AGENTS.md. Copy
+[TEMPLATE.md](TEMPLATE.md). Status is `Accepted` or `Superseded by NNNN`; supersede a
+record instead of editing it.
+
+- [0001](0001-hook-interception.md) Hook interception instead of MCP or wrapper agents
+- [0002](0002-curated-model-menu.md) Curated model menu
+- [0003](0003-permission-mode-mirroring.md) Permission-mode mirroring
+- [0004](0004-shared-bridge-copied-per-plugin.md) One shared bridge, copied per plugin
+- [0005](0005-read-only-workers.md) Read-only workers and fail-closed permission mapping

@@ -4,27 +4,40 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   plugin:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           package-manager-cache: false
       - name: Install the tested Claude Code CLI
         run: npm install --global @anthropic-ai/claude-code@2.1.336
-      - name: Validate the marketplace and mod
+      - name: Check docs, links and versions
+        run: bash scripts/check-docs.sh
+      - name: Validate the marketplace and plugins
         run: |
-          bash -n kit/install.sh
-          claude plugin validate .
-          claude plugin validate plugins/agy
+          for script in kit/*.sh scripts/*.sh; do bash -n "$script"; done
+          claude plugin validate --strict .
+          claude plugin validate --strict plugins/codex
+          claude plugin validate --strict plugins/agy
+          claude plugin validate --strict plugins/conductor
+      - name: Check the bundled bridge copies
+        run: bash scripts/sync-bridge.sh --check
       - name: Run bridge tests
         run: bash kit/test.sh
       - name: Check a clean install and reinstall
@@ -33,3 +46,51 @@ jobs:
           mkdir -p "$CLAUDE_CONFIG_DIR"
           bash kit/install.sh
           bash kit/install.sh
+      - name: Check migration from the 0.6.0 marketplace
+        run: |
+          export CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-migration-test"
+          legacy="$RUNNER_TEMP/legacy-marketplace"
+          mkdir -p "$legacy/.claude-plugin"
+          cat > "$legacy/.claude-plugin/marketplace.json" <<'JSON'
+          {
+            "name": "codex-subagents",
+            "owner": {"name": "Fixture"},
+            "plugins": [
+              {"name": "codex", "source": "./codex"},
+              {"name": "agy", "source": "./agy"}
+            ]
+          }
+          JSON
+          for worker in codex agy; do
+            mkdir -p "$legacy/$worker/.claude-plugin"
+            printf '{"name":"%s","version":"0.6.0","description":"Migration fixture"}\n' "$worker" \
+              > "$legacy/$worker/.claude-plugin/plugin.json"
+          done
+          claude plugin marketplace add "$legacy" --scope user
+          claude plugin install codex@codex-subagents --scope user
+          claude plugin install agy@codex-subagents --scope user
+          before=$(claude plugin list --json)
+          if bash kit/install.sh > "$RUNNER_TEMP/migration-refusal.log" 2>&1; then
+            cat "$RUNNER_TEMP/migration-refusal.log"
+            exit 1
+          fi
+          grep -F -- '--migrate' "$RUNNER_TEMP/migration-refusal.log"
+          test "$before" = "$(claude plugin list --json)"
+          before_marketplaces=$(claude plugin marketplace list --json)
+          if bash kit/install.sh --migrate codex > "$RUNNER_TEMP/migration-subset.log" 2>&1; then
+            cat "$RUNNER_TEMP/migration-subset.log"
+            exit 1
+          fi
+          grep -F 'Migration selection omits agy@codex-subagents' "$RUNNER_TEMP/migration-subset.log"
+          test "$before" = "$(claude plugin list --json)"
+          test "$before_marketplaces" = "$(claude plugin marketplace list --json)"
+          bash kit/install.sh --migrate
+          claude plugin marketplace list --json | node -e '
+            const names = JSON.parse(require("node:fs").readFileSync(0)).map(m => m.name);
+            if (names.includes("codex-subagents") || !names.includes("worker-bridge")) process.exit(1);
+          '
+          claude plugin list --json | node -e '
+            const plugins = JSON.parse(require("node:fs").readFileSync(0));
+            if (plugins.some(p => p.id.endsWith("@codex-subagents")) ||
+                !["codex", "agy", "conductor"].every(name => plugins.some(p => p.id === name + "@worker-bridge" && p.enabled))) process.exit(1);
+          '

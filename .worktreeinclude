@@ -1,3 +1,3 @@
 # Gitignored files Claude Code copies from the main checkout into every worktree it creates
 # (.gitignore syntax). tsconfig.json extends the generated plugin types, so typecheck needs them.
-.claude-plugin/types/
+/.claude-plugin/types/
