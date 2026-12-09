@@ -2,7 +2,7 @@
 
 ## 0.7.0
 
-Unreleased.
+Released 2026-12-10.
 
 - **Breaking** — The marketplace is now `worker-bridge`. Install
   `codex@worker-bridge` and `agy@worker-bridge` from the new marketplace.
@@ -35,8 +35,9 @@ Unreleased.
   repeated text when it was sent more than once.
 - Antigravity reads briefs from stdin and keeps changed worktrees under the
   repository. Both backends use private logs with seven-day retention.
-- The coordinator's desktop re-check of resume, schema-only Workflows and
-  auto-mode worktrees is pending. [Live checks](docs/testing.md)
+- Verified live in a Claude Code desktop session: thread resume, typed
+  Workflow results on both backends, auto-mode worktrees with follow-ups,
+  TaskStop and sandboxed Antigravity commands. [Live checks](docs/testing.md)
 
 ### Migrating from 0.6.0
 
