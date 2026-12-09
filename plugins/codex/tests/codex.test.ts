@@ -2,6 +2,7 @@ import { expect, test, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { EngineInterface, Hook, Next, On, PluginOptions, ToolDescribeInput, ToolDescribeResult } from 'claude-code'
 import { registerBridge } from '../hooks/bridge/index'
+import { REVIEW_SCHEMA } from '../hooks/bridge/schema'
 
 const STREAM = (thread: string, answer: string) =>
   [
@@ -34,9 +35,10 @@ function host(on: On, transcript: Row[] | null, exists: (path: string) => boolea
   const runs: { argv: readonly string[]; input?: string; cwd?: string }[] = []
   const writes = new Map<string, string>()
   const spawnPrompts: string[] = []
+  const env: Record<string, string | undefined> = { HOME: '/home/me' }
   on('store.get', ($, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', ($, e) => (store.set(e.key, e.value), { value: undefined }) as never)
-  on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }) as never)
+  on('env.get', ($, e) => ({ value: env[e.name] }) as never)
   on('session.cwd', () => ({ value: cwd() }) as never)
   on('fs.read', () => ({ value: MODELS }) as never)
   on('fs.write', ($, e) => (writes.set(e.path, e.text), { value: undefined }) as never)
@@ -59,7 +61,7 @@ function host(on: On, transcript: Row[] | null, exists: (path: string) => boolea
     yield { stream: 'stdout' as const, text: STREAM('thread-9', `answer ${runs.length}`) }
     return { value: { code: 0, signal: null } } as never
   })
-  return { store, runs, writes, spawnPrompts }
+  return { store, runs, writes, spawnPrompts, env }
 }
 
 async function step($: Engine, index: number, turnId = 'turn-1') {
@@ -513,7 +515,11 @@ const GUIDE_HEADING = 'Launch an agent.\n\n## Choosing a worker\n\n'
 const SOL_GUIDANCE = '- `codex:sol` — Default for implementation, debugging, tests, refactors, scripts, research, and code review. Codex budget, low–max effort (low for chores, high/xhigh for hard problems).'
 const NEON_GUIDANCE = '- `agy:neon` — Top Gemini model for an independent view, especially reviewing Codex or Claude work. Use when Codex is rate-limited. Antigravity budget, low–xhigh effort.'
 const OPUS_GUIDANCE = '- `agy:opus` — Claude Opus for architecture, subtle bugs, and critical review when Claude usage is tight. Antigravity budget, low–high effort.'
-const GUIDE_RULES = '\n\nVerify with a different model family than the builder. Use SendMessage for follow-ups.'
+const GUIDE_RULES = [
+  '\n\nVerify with a different model family than the builder. Use SendMessage for follow-ups.',
+  'First line `Worker review: standard|adversarial` requests read-only review (agy: edit ban) and findings JSON.',
+  'First line `Worker output schema: {json}` enforces structured JSON on any worker call.',
+].join('\n')
 
 function guideHost(on: On, read: (path: string) => string | undefined = () => undefined, decorate = (description: string) => description) {
   on('tool.describe', ($, e) => ({ description: decorate(e.description), isDeferred: true }))
@@ -631,6 +637,94 @@ test('Codex registers and routes only the enabled menu', { options: { astra: tru
 
 const WORKFLOW = { runId: 'wf_fixture', agentIndex: 1 }
 const SCHEMA = '{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}'
+
+test('a plain Codex Agent returns schema JSON as text, hands it back on re-ask, and accepts a fresh schema on resume', async ($, on) => {
+  const prompt = `Worker output schema: ${SCHEMA}\n\nReturn ok.`
+  const transcript: Row[] = [{ role: 'user', text: prompt }]
+  const runs: { argv: string[]; input?: string }[] = []
+  const { writes } = host(on, transcript, undefined, async function* (run) {
+    runs.push(run)
+    const answer = run.argv.includes('--output-schema') ? '{ "ok": true }' : 'plain follow-up'
+    yield { stream: 'stdout', text: STREAM('thread-9', answer) }
+    return { value: { code: 0, signal: null } }
+  })
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'mktemp' ? '/tmp/schema-agent\n' : MODELS, stderr: '' } }) as never)
+  await $.agent.spawn({ subagentType: 'codex:sol', prompt } as never)
+
+  expect((await step($, 0)).result).toMatchObject({ answer: '{"ok":true}', toolUses: [] })
+  transcript.push({ role: 'assistant', text: '{"ok":true}' }, {
+    role: 'user', text: '<system-reminder>Call SubagentHandback({message: <report>})</system-reminder>', meta: true,
+  })
+  expect((await step($, 1)).result.toolUses).toEqual([{ name: 'SubagentHandback', input: { message: '{"ok":true}' } }])
+  expect(runs).toHaveLength(1)
+
+  transcript.push({ role: 'assistant', text: '' }, { role: 'user', text: 'Summarize.' })
+  await $.agent.spawn({ subagentType: 'codex:sol', prompt: 'Summarize.', resume: { agentId: 'agent-1' } } as never)
+  const second = await step($, 0, 'turn-2')
+  expect(second.result.toolUses).toEqual([{ name: 'SubagentHandback', input: { message: 'plain follow-up' } }])
+  transcript.push({ role: 'assistant', text: '' }, { role: 'user', text: `Worker output schema: ${SCHEMA}\nConfirm.` })
+  expect((await step($, 0, 'turn-3')).result.toolUses).toEqual([{ name: 'SubagentHandback', input: { message: '{"ok":true}' } }])
+  expect(runs.map(run => run.input)).toEqual(['Return ok.', 'Summarize.', 'Confirm.'])
+  expect(runs.map(run => run.argv.includes('--output-schema'))).toEqual([true, false, true])
+  expect(runs.slice(1).every(run => run.argv[2] === 'resume' && run.argv.includes('thread-9'))).toBe(true)
+  expect(JSON.parse(writes.get('/tmp/schema-agent')!)).toEqual({ ...JSON.parse(SCHEMA), additionalProperties: false })
+})
+
+test('a malformed plain Codex schema is denied before the worker spawns', async ($, on) => {
+  const { runs, spawnPrompts } = host(on, [])
+  const result = await $.agent.spawn({ subagentType: 'codex:sol', prompt: 'Worker output schema: {invalid}\nReturn ok.' } as never)
+  expect(result.deny).toContain('must be a single-line JSON object')
+  expect(spawnPrompts).toEqual([])
+  expect(runs).toEqual([])
+})
+
+test('Codex reviews use hardened exec in every writable mode and accept an explicit findings override', { options: { codexBackend: 'auto' } }, async ($, on) => {
+  const transcript: Row[] = []
+  const runs: { argv: string[]; input?: string }[] = []
+  const { writes, env } = host(on, transcript, undefined, async function* (run) {
+    runs.push(run)
+    const answer = run.argv.includes('--output-schema') ? runs.length === 3 ? '{"ok":true}' : '{"verdict":"pass","findings":[]}' : 'Plain review follow-up.'
+    yield { stream: 'stdout', text: STREAM('thread-9', answer) }
+    return { value: { code: 0, signal: null } }
+  })
+  const logPath = '/home/me/.claude/worker-bridge-logs/codex-bridge-agent-1.fixture.log'
+  let schemas = 0
+  env.CLAUDE_WORKER_BYPASS_PERMISSIONS = '1'
+  on('process.run', ($, e) => {
+    const stdout = e.argv[0] === 'mktemp' ? `/tmp/review-${++schemas}\n` : e.argv[3] === 'worker-bridge-log' ? `${logPath}\n` : MODELS
+    return { value: { exitCode: 0, stdout, stderr: '' } } as never
+  })
+  for (const permissionMode of ['default', 'auto', 'bypassPermissions']) {
+    const adversarial = permissionMode === 'bypassPermissions'
+    const review = adversarial ? 'adversarial' : 'standard'
+    const prompt = `Worker review: ${review}\n${adversarial ? `Worker output schema: ${SCHEMA}\n` : ''}\nScope: src/example.ts. Base: fixture-base.`
+    transcript.splice(0, transcript.length, { role: 'user', text: prompt })
+    await $.agent.spawn({ subagentType: 'codex:sol', prompt, permissionMode } as never)
+    const { result } = await step($, 0)
+    expect(result.toolUses).toEqual([])
+    expect(result.answer).toBe(adversarial ? '{"ok":true}' : '{"verdict":"pass","findings":[]}')
+    const run = runs.at(-1)!
+    expect(run.argv[1]).toBe('exec')
+    expect(run.argv).toEqual(expect.arrayContaining([
+      'approval_policy="never"', 'sandbox_mode="read-only"', '--ignore-user-config', '--ignore-rules', 'mcp_servers={}',
+      'apps', 'plugins', 'hooks', 'browser_use', 'browser_use_external', 'in_app_browser', 'image_generation',
+      'skill_mcp_dependency_install', 'web_search="disabled"', '--output-schema', `/tmp/review-${schemas}`,
+    ]))
+    expect(run.argv).not.toContain('--dangerously-bypass-approvals-and-sandbox')
+    expect(run.input).toContain(adversarial ? 'design choices, assumptions and tradeoffs' : 'concrete failure scenario for each finding')
+    expect(run.input).toContain('Do not edit files')
+    expect(run.input).toContain('Scope: src/example.ts. Base: fixture-base.')
+    expect(run.input).not.toContain('Worker review:')
+    expect(run.input).not.toContain('Worker output schema:')
+    expect(writes.get(logPath)).toContain(`review: ${review}`)
+    const schema = JSON.parse(writes.get(`/tmp/review-${schemas}`)!)
+    expect(schema).toEqual(adversarial ? { ...JSON.parse(SCHEMA), additionalProperties: false } : REVIEW_SCHEMA)
+  }
+  transcript.push({ role: 'assistant', text: '{"ok":true}' }, { role: 'user', text: 'Explain your conclusion.' })
+  expect((await step($, 0, 'explain')).result.answer).toBe('Plain review follow-up.')
+  expect(runs[3]?.argv).toEqual(expect.arrayContaining(['resume', 'thread-9', 'sandbox_mode="read-only"']))
+  expect(runs[3]?.argv).not.toContain('--output-schema')
+})
 
 test('Codex submits Workflow structured output on a new thread and on resume', async ($, on) => {
   const transcript: Row[] = []

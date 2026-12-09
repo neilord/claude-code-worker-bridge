@@ -2,6 +2,7 @@ import { expect, test, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { agentRegistrations } from '../hooks/bridge/index'
+import { REVIEW_SCHEMA } from '../hooks/bridge/schema'
 
 // A trimmed real `agy --output-format stream-json` run: init, a tool step, the result.
 const AGY_STREAM = (conv: string, answer: string) =>
@@ -494,11 +495,72 @@ test('Antigravity on its own adds only its enabled menu and the shared rules', {
     'Launch an agent.\n\n## Choosing a worker\n',
     ...[...registered].map(([name, note]) => `- \`agy:${name}\` — ${note}`),
     '\nVerify with a different model family than the builder. Use SendMessage for follow-ups.',
+    'First line `Worker review: standard|adversarial` requests read-only review (agy: edit ban) and findings JSON.',
+    'First line `Worker output schema: {json}` enforces structured JSON on any worker call.',
   ].join('\n'))
 })
 
 const SCHEMA = '{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}'
 const WORKFLOW = { runId: 'wf_fixture', agentIndex: 1 }
+
+test('Antigravity returns plain Agent schema JSON as text and resumes without the schema', async ($, on) => {
+  const prompt = `Worker output schema: ${SCHEMA}\n\nReturn ok.`
+  const transcript: Row[] = [{ role: 'user', text: prompt }]
+  const { runs, writes, appends } = host(on, transcript, (conversation_id, answer) => [
+    { event: 'init', conversation_id, init: {} },
+    { event: 'result', result: answer === 'answer 1' ? { status: 'SUCCESS', structured_output: { ok: true } }
+      : { status: 'SUCCESS', response: 'plain follow-up' } },
+  ].map(event => JSON.stringify(event)).join('\n') + '\n', {
+    onRun: argv => argv[0] === 'mktemp' ? { exitCode: 0, stdout: '/tmp/schema-agy-agent\n', stderr: '' } : undefined,
+  })
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt } as never)
+  expect((await step($, 0)).result).toMatchObject({ answer: '{"ok":true}', toolUses: [] })
+  expect(promptOf(runs[0]?.input)).toBe('Return ok.')
+  expect(runs[0]?.argv).toEqual(expect.arrayContaining(['--json-schema', '/tmp/schema-agy-agent']))
+  expect(writes.get('/tmp/schema-agy-agent')).toBe(SCHEMA)
+  expect(appends).toEqual([])
+
+  transcript.push({ role: 'assistant', text: '{"ok":true}' }, { role: 'user', text: 'Summarize.' })
+  const follow = $.turn.step({ turnId: 'follow-up', index: 0, model: 'claude', messageCount: 3, agentId: 'agent-1' })
+  expect((await drain(follow)).result).toMatchObject({ answer: 'plain follow-up', toolUses: [] })
+  expect(runs[1]?.argv).toEqual(expect.arrayContaining(['--conversation', 'conv-9']))
+  expect(runs[1]?.argv).not.toContain('--json-schema')
+  expect(appends.map(promptOf)).toEqual(['Summarize.'])
+})
+
+test('Antigravity refuses read-only reviews and keeps the terminal sandbox for writable reviews', async ($, on) => {
+  const prompt = 'Worker review: standard\nCheck changes to src/example.ts.'
+  const { runs, writes } = host(on, [{ role: 'user', text: prompt }], () =>
+    JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { verdict: 'pass', findings: [] } } }) + '\n', {
+    bypass: true,
+    onRun: argv => argv[0] === 'mktemp' ? { exitCode: 0, stdout: '/tmp/schema-agy-review\n', stderr: '' } : undefined,
+  })
+  const request = { subagentType: 'agy:neon', prompt }
+  const denied = await $.agent.spawn({ ...request, permissionMode: 'plan' } as never)
+  expect(denied.deny).toBe('Antigravity workers are unavailable in read-only permission modes. Use a Codex worker for this task.')
+  expect(runs).toHaveLength(0)
+
+  for (const permissionMode of ['default', 'acceptEdits', 'auto', 'bypassPermissions']) {
+    await $.agent.spawn({ ...request, permissionMode } as never)
+    const { result } = await step($, 0)
+    const run = runs.at(-1)!
+    expect(run.argv).toEqual(expect.arrayContaining(['--sandbox', '--mode', 'accept-edits', '--json-schema', '/tmp/schema-agy-review']))
+    expect(run.argv).not.toContain('--dangerously-skip-permissions')
+    const settings = JSON.parse(run.argv[run.argv.indexOf('--settings') + 1]!)
+    expect(settings).toMatchObject({
+      toolPermission: 'proceed-in-sandbox', allowNonWorkspaceAccess: false,
+      permissions: permissionMode === 'auto' ? { allow: ['read_url(*)'], deny: ['unsandboxed(*)'] }
+        : { allow: [], deny: ['unsandboxed(*)', 'read_url(*)'] },
+    })
+    expect(promptOf(run.input)).toContain('Do not edit files')
+    expect(promptOf(run.input)).toContain('Check changes to src/example.ts.')
+    expect(promptOf(run.input)).not.toContain('Worker review:')
+    expect(result.toolUses).toEqual([])
+    expect(result.answer).toBe('{"verdict":"pass","findings":[]}\n\nAntigravity cannot run read-only; edits were forbidden by instruction, not enforced.')
+  }
+  expect(JSON.parse(writes.get('/tmp/schema-agy-review')!)).toEqual(REVIEW_SCHEMA)
+  expect(writes.get(LOG)).toContain('review: standard')
+})
 
 test('Antigravity relays the stream-json structured result as a Workflow tool call', async ($, on) => {
   const commands: string[][] = []
@@ -526,7 +588,7 @@ test('Antigravity relays the stream-json structured result as a Workflow tool ca
   expect(commands[1]).toEqual(['rm', '-f', '--', '/tmp/schema-agy'])
 })
 
-test('a mid-run message for a schema turn is sent in a separate schema invocation', async ($, on) => {
+test('a mid-run message for a plain Agent schema turn is sent in a separate schema invocation', async ($, on) => {
   const h = host(on, [], (_conv, answer) => [
     { event: 'init', conversation_id: 'conv-9', init: {} },
     { event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', tool_name: 'read_file' } },
@@ -538,7 +600,7 @@ test('a mid-run message for a schema turn is sent in a separate schema invocatio
   })
   await $.agent.spawn({
     subagentType: 'agy:neon', prompt: `Worker output schema: ${SCHEMA}\n\nReturn ok.`,
-    workflow: WORKFLOW, permissionMode: 'default',
+    permissionMode: 'default',
   } as never)
   const stream = turn($)
   expect((await stream.next()).value).toMatchObject({ text: expect.stringContaining('(running)') })
@@ -550,7 +612,8 @@ test('a mid-run message for a schema turn is sent in a separate schema invocatio
   expect(h.runs.map(run => promptOf(run.input))).toEqual(['Return ok.', 'Set ok to true.'])
   expect(h.runs.every(run => run.argv.includes('--json-schema'))).toBe(true)
   expect(h.runs[1]?.argv).toEqual(expect.arrayContaining(['--conversation', 'conv-9']))
-  expect(result.toolUses).toEqual([{ name: 'StructuredOutput', input: { ok: true } }])
+  expect(result.toolUses).toEqual([])
+  expect(result.answer).toBe('{"ok":true}')
   expect(h.appends).toHaveLength(0)
 })
 
@@ -593,11 +656,11 @@ test('Antigravity reports invalid structured output without submitting tool argu
   expect(result.answer).toContain('Antigravity did not return a structured JSON object')
 })
 
-test('Antigravity denies non-object Workflow output schemas before launch', async ($, on) => {
+test('Antigravity denies non-object plain Agent output schemas before launch', async ($, on) => {
   const { runs } = host(on, [])
   const result = await $.agent.spawn({
     subagentType: 'agy:neon', prompt: 'Worker output schema: {"type":"array","items":{"type":"string"}}\nReturn results.',
-    permissionMode: 'default', workflow: WORKFLOW,
+    permissionMode: 'default',
   } as never)
   expect(result.deny).toContain('root type "object"')
   expect(runs).toHaveLength(0)

@@ -1,12 +1,40 @@
 import type { Backend } from './families'
 import { jsonObject } from './text'
 
-export const SCHEMA_PREFIX = 'Worker output schema: '
+const SCHEMA_PREFIX = 'Worker output schema:'
+const REVIEW_PREFIX = 'Worker review:'
 export const JSON_ENVELOPE = JSON.stringify({
   type: 'object', properties: { json: { type: 'string' } }, required: ['json'], additionalProperties: false,
 })
 
 export type Schema = Record<string, unknown>
+export type Review = 'standard' | 'adversarial'
+export const VERDICTS = ['pass', 'fail']
+export const SEVERITIES = ['critical', 'high', 'medium', 'low']
+export const REVIEW_SCHEMA = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string', enum: VERDICTS },
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          severity: { type: 'string', enum: SEVERITIES },
+          file: { type: 'string' },
+          line: { type: 'integer', minimum: 1 },
+          title: { type: 'string' },
+          body: { type: 'string' },
+        },
+        required: ['severity', 'file', 'line', 'title', 'body'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['verdict', 'findings'],
+  additionalProperties: false,
+}
+
 export const schemaObject = (value: unknown): value is Schema => !!value && typeof value === 'object' && !Array.isArray(value)
 const SCHEMA_KEYS = new Set([
   'type', 'title', 'description', 'properties', 'required', 'additionalProperties',
@@ -113,13 +141,29 @@ export function omitOptionalNulls(root: Schema, result: Schema): Schema {
   return visit(result, root) as Schema
 }
 
-export function workflowPrompt(backend: Backend, prompt: string): { prompt: string; outputSchema?: string; originalSchema?: Schema } {
-  if (!prompt.startsWith(SCHEMA_PREFIX)) return { prompt }
-  const newline = prompt.indexOf('\n')
-  const schema = newline < 0 ? undefined : jsonObject(prompt.slice(SCHEMA_PREFIX.length, newline))
-  const brief = prompt.slice(newline + 1).trimStart()
-  if (!schema || !brief) throw new Error('Worker output schema must be a single-line JSON object followed by the agent prompt.')
-  return { prompt: brief, ...workerSchema(backend, schema) }
+export const hasWorkerHeader = (prompt: string) => prompt.startsWith(SCHEMA_PREFIX) || prompt.startsWith(REVIEW_PREFIX)
+
+export function workerPrompt(backend: Backend, prompt: string): { prompt: string; review?: Review; outputSchema?: string; originalSchema?: Schema } {
+  let review: Review | undefined
+  if (prompt.startsWith(REVIEW_PREFIX)) {
+    const newline = prompt.indexOf('\n')
+    const mode = prompt.slice(REVIEW_PREFIX.length, newline < 0 ? undefined : newline).trim()
+    if (mode !== 'standard' && mode !== 'adversarial') throw new Error('Worker review must be standard or adversarial.')
+    review = mode
+    prompt = newline < 0 ? '' : prompt.slice(newline + 1)
+  }
+  let schema: Schema | undefined = review ? REVIEW_SCHEMA : undefined
+  if (prompt.startsWith(SCHEMA_PREFIX)) {
+    const newline = prompt.indexOf('\n')
+    schema = newline < 0 ? undefined : jsonObject(prompt.slice(SCHEMA_PREFIX.length, newline))
+    prompt = newline < 0 ? '' : prompt.slice(newline + 1).trimStart()
+    if (!schema || !prompt) throw new Error('Worker output schema must be a single-line JSON object followed by the agent prompt.')
+  }
+  if (review) {
+    prompt = prompt.trimStart()
+    if (!prompt) throw new Error('Worker review must be followed by the agent prompt.')
+  }
+  return schema ? { prompt, review, ...workerSchema(backend, schema) } : { prompt }
 }
 
 export function workerSchema(backend: Backend, schema: Schema) {

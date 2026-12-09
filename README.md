@@ -259,7 +259,7 @@ enabled reviewer. Codex reviews read-only. Antigravity reviews only in writable
 parent modes, using its terminal sandbox. Choose `agy:neon` for a review by a
 different model family from Claude.
 
-### Workflow structured output
+### Structured output and worker reviews
 
 Pass `schema` in the Workflow options to have Claude Code validate the
 worker's JSON result. Claude Code 2.1.335 and 2.1.336 keep the resolved schema
@@ -268,10 +268,12 @@ submit an existing JSON answer or resume the worker with an object-output
 instruction based on the brief. Include the expected fields and types in
 the brief when using this fallback.
 
-For exact CLI schema enforcement from the first step, also put the schema
-on the first line of the brief. The bridge strips that line before sending
-the brief, passes the schema to the CLI, and submits the object through
-Claude Code's `StructuredOutput` tool.
+For CLI schema enforcement from the first step, put `Worker output schema: {json}`
+on the first line of an Agent or Workflow brief. Use a single-line JSON schema
+with an object root. The bridge strips the header and passes the schema to
+the CLI. An ordinary Agent returns the object as compact JSON text, including
+when Claude Code requests `SubagentHandback`. A typed Workflow receives the
+object through `StructuredOutput`.
 
 ```js
 const schema = {
@@ -290,8 +292,25 @@ Use `agy:neon` or another enabled Antigravity agent type with the same
 pattern. Both backends require an object root. Codex closes objects and makes
 optional properties nullable, then omits optional fields returned as `null`.
 It rejects keywords outside the bridge's supported strict subset before launch.
-Antigravity uses the schema as supplied. Text-only Workflow calls and ordinary
-Agent calls return text or use `SubagentHandback`.
+Antigravity uses the schema as supplied. A follow-up sent after an ordinary
+Agent finishes returns to text unless it starts with a new schema or review
+header. Messages sent during a schema run queue for a separate CLI turn with
+the current schema. The last result is returned as the schema answer.
+
+Start the brief with `Worker review: standard` to ask for correctness and
+security bugs with a concrete failure scenario for each finding. Use
+`Worker review: adversarial` to challenge the approach, design choices,
+assumptions and tradeoffs under real conditions. Put the scope, base ref,
+files and focus in the rest of the brief. Reviews return a `verdict` and
+`findings` with `severity`, `file`, `line`, `title` and `body`. To choose a
+different schema, put `Worker output schema: {json}` immediately after the
+review header.
+
+Codex reviews use hardened read-only exec regardless of the parent mode.
+Antigravity refuses reviews in read-only parent modes. In writable modes it
+uses the terminal sandbox, with the default sandbox policy for bypass mode.
+Its brief forbids edits and its Agent answer includes a note explaining that
+the edit ban is instructional. Review permissions carry over to follow-ups.
 
 ## Known limitations
 

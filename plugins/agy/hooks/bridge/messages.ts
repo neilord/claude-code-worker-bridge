@@ -1,4 +1,5 @@
 import type { EngineInterface } from 'claude-code'
+import { hasWorkerHeader } from './schema'
 import { readInbox, withInbox } from './state'
 import { cleanMessage } from './text'
 
@@ -44,7 +45,8 @@ export async function newInput(
   if (tools.some(t => t.name === 'SubagentHandback')) signals.push('tool')
   const tail: string[] = []
   for (let i = visible.length - 1; i >= 0 && visible[i]!.role === 'user'; i--) tail.unshift(visible[i]!.text)
-  const trailing = (workflow && initialPrompt) || tail.map(cleanMessage).filter(Boolean).join('\n\n') || initialPrompt || ''
+  const trailing = (initialPrompt && (workflow || hasWorkerHeader(initialPrompt)) && initialPrompt)
+    || tail.map(cleanMessage).filter(Boolean).join('\n\n') || initialPrompt || ''
   // A message delivered mid-run is a meta row the rows form leaves out; the
   // API form may carry it after the last answer as an extra delivery channel.
   const start = Array.isArray(api) ? api.findLastIndex(m => m.role === 'assistant') + 1 : 0
@@ -73,7 +75,8 @@ export async function newInput(
         toolIds: inbox.turnId === turnId ? inbox.toolIds : inbox.pending.flatMap(entry => entry.toolId ? [entry.toolId] : []),
       })
     return {
-      text: [...messages, trailing].filter(Boolean).join('\n\n'),
+      // The brief's first line controls the invocation even if a message was queued first.
+      text: (hasWorkerHeader(trailing) ? [trailing, ...messages] : [...messages, trailing]).filter(Boolean).join('\n\n'),
       structuredNudge, signals, transcriptHidden,
     }
   })

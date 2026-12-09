@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, ProcessRunInit } from 'claude-code'
+import { REVIEW_SCHEMA } from '../hooks/bridge/schema'
 
 const STOP = { cwd: '/fixture/repo/subdir', session_id: 'session-review', stop_hook_active: false }
 const SCHEMA = '/tmp/worker-bridge-review-schema.fixture'
@@ -109,6 +110,7 @@ test('a high finding blocks the stop and Codex always runs hardened read-only ex
   expect(review.init?.stdin).toContain('truncated at 96 KiB')
   expect(review.init?.stdin).toContain('untracked text')
   const schema = JSON.parse(writes.get(SCHEMA)!)
+  expect(schema).toEqual(REVIEW_SCHEMA)
   expect(schema.additionalProperties).toBe(false)
   expect(schema.properties.findings.items.required).toEqual(['severity', 'file', 'line', 'title', 'body'])
   expect(removed).toEqual([SCHEMA])

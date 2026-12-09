@@ -7,7 +7,7 @@ import { registerGate } from './gate'
 import { GUIDE_HANDOFF, renderGuide, type GuideContribution } from './guide'
 import { AGY_READ_ONLY_ERROR, readOnly } from './permissions'
 import { stopActiveRuns } from './process'
-import { schemaObject, workflowPrompt } from './schema'
+import { schemaObject, workerPrompt } from './schema'
 import { agents, closing, enqueue, messageWakes, pending, remember, spawning, type CodexAgent } from './state'
 import { registerStep } from './step'
 import { jsonObject } from './text'
@@ -143,8 +143,8 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
     // Workflow metadata can arrive before the generated hook declarations
     // include it. Some hosts expose isolation only through the step directory.
     const workflow = 'workflow' in e && Boolean(e.workflow)
-    const { prompt, outputSchema, originalSchema } = workflow ? workflowPrompt(backend, e.prompt) : { prompt: e.prompt }
-    const withheld = workflow && /^\(withheld:/.test(prompt)
+    const { review, outputSchema, originalSchema } = workerPrompt(backend, e.prompt)
+    const withheld = workflow && /^\(withheld:/.test(e.prompt)
     let release!: () => void
     const ready = new Promise<void>(resolve => { release = resolve })
     spawning.add(ready)
@@ -166,10 +166,9 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
         agentToolWorktree: !workflow && (asked?.worktree || ('isolation' in e && e.isolation === 'worktree')),
         cwd,
         spawnModel: model,
-        initialPrompt: withheld ? undefined : prompt,
-        ...(workflow ? { workflow: true, workflowSpawnCwd } : {}),
-        outputSchema,
-        originalSchema,
+        initialPrompt: withheld ? undefined : e.prompt,
+        review,
+        ...(workflow ? { workflow: true, workflowSpawnCwd, outputSchema, originalSchema } : {}),
       }
       try {
         await remember($, spawned.agentId, agent)

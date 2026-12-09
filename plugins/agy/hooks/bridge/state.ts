@@ -1,6 +1,6 @@
 import type { EngineInterface, NextBudget } from 'claude-code'
 import { backendOf, type Backend } from './families'
-import type { Schema } from './schema'
+import type { Review, Schema } from './schema'
 import { cleanMessage } from './text'
 
 export type CodexAgent = {
@@ -12,6 +12,7 @@ export type CodexAgent = {
   cwd?: string
   spawnModel?: string
   initialPrompt?: string
+  review?: Review
   workflow?: true
   workflowSpawnCwd?: string
   agentToolWorktree?: boolean

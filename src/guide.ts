@@ -1,7 +1,11 @@
 import type { EngineInterface } from 'claude-code'
 
 const GUIDE_HEADING = '## Choosing a worker'
-const GUIDE_RULES = 'Verify with a different model family than the builder. Use SendMessage for follow-ups.'
+const GUIDE_RULES = [
+  'Verify with a different model family than the builder. Use SendMessage for follow-ups.',
+  'First line `Worker review: standard|adversarial` requests read-only review (agy: edit ban) and findings JSON.',
+  'First line `Worker output schema: {json}` enforces structured JSON on any worker call.',
+].join('\n')
 export const GUIDE_HANDOFF = '\n<!-- worker-bridge:guidance -->'
 const MAX_GUIDE_BYTES = 32 * 1024
 export type GuideContribution = { routing: string; path?: string }

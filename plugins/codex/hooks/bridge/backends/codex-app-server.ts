@@ -311,6 +311,9 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
     },
     queued: () => show(current, QUEUED),
     async send(text: string, hasPending: boolean, remainingMs: number, toolId?: string) {
+      // A steer carries only input. Queue schema follow-ups so turn/start
+      // sets outputSchema explicitly on every request.
+      if (options.schema) return false
       const turn = current
       const ms = Math.floor(Math.min(4000, remainingMs - 1000))
       if (!turn?.id || turn.done || stopped || exited || hasPending || ms < 500) return false

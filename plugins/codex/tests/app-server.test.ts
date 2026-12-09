@@ -600,6 +600,29 @@ test('app-server uses the Workflow schema and retains an edited bridge checkout'
   expect(h.git.some(cmd => cmd.includes('remove'))).toBe(false)
 })
 
+test('app-server queues delivery during a plain Agent schema turn and keeps the final answer structured', async ($, on) => {
+  const h = host(on, { hold: true })
+  const schema = { type: 'object', properties: { ok: { type: 'boolean' }, note: { type: 'string' } }, required: ['ok'] }
+  await spawn($, 'default', { prompt: `Worker output schema: ${JSON.stringify(schema)}\n\nReturn ok.` })
+  const stream = turn($)
+  expect((await stream.next()).value).toMatchObject({ text: '$ sleep 12 (running)\n' })
+  const received = await $.session.receive({ agentId: 'app-agent', origin: { kind: 'peer' }, text: 'Confirm ok.' })
+  expect(received.consumed).toContain('inbox')
+  h.finish()
+
+  const { result } = await drain(stream)
+  expect(h.writes.some(m => m.method === 'turn/steer')).toBe(false)
+  const starts = h.writes.filter(m => m.method === 'turn/start').map(m => m.params)
+  expect(starts.map(p => p.input[0].text)).toEqual(['Return ok.', 'Confirm ok.'])
+  expect(starts.map(p => p.outputSchema)).toEqual([0, 1].map(() => ({
+    type: 'object', properties: { ok: { type: 'boolean' }, note: { anyOf: [{ type: 'string' }, { type: 'null' }] } },
+    required: ['ok', 'note'], additionalProperties: false,
+  })))
+  expect(h.runs).toHaveLength(1)
+  expect(result.answer).toBe('{"ok":true}')
+  expect(result.toolUses).toEqual([])
+})
+
 test('clean bridge worktrees are removed after the server closes and recreated for resume', async ($, on) => {
   const h = host(on)
   const path = `${REPO}/.claude/worktrees/codex-app-agent`

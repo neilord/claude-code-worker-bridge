@@ -2,39 +2,14 @@ import type { ClassicEventOf, EngineInterface, On } from 'claude-code'
 import { transports } from './backends/index'
 import type { Run, StreamContext } from './backends/types'
 import { agentRegistrations, agyBin, codexBin, resolveModel, VERSION, type Backend } from './families'
-import { permissionArgs, readOnly } from './permissions'
+import { permissionArgs, readOnly, reviewPermissionMode } from './permissions'
 import { createJournal, createLog } from './process'
-import { schemaObject, workerSchema } from './schema'
+import { REVIEW_SCHEMA, SEVERITIES, VERDICTS, schemaObject, workerSchema } from './schema'
 import { jsonObject, short } from './text'
 
 const REVIEW_TIMEOUT_MS = 8 * 60 * 1000
 const DIFF_LIMIT = 96 * 1024
 const MAX_BLOCK_FINDINGS = 8
-const VERDICTS = ['pass', 'fail']
-const SEVERITIES = ['critical', 'high', 'medium', 'low']
-const REVIEW_SCHEMA = {
-  type: 'object',
-  properties: {
-    verdict: { type: 'string', enum: VERDICTS },
-    findings: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          severity: { type: 'string', enum: SEVERITIES },
-          file: { type: 'string' },
-          line: { type: 'integer', minimum: 1 },
-          title: { type: 'string' },
-          body: { type: 'string' },
-        },
-        required: ['severity', 'file', 'line', 'title', 'body'],
-        additionalProperties: false,
-      },
-    },
-  },
-  required: ['verdict', 'findings'],
-  additionalProperties: false,
-}
 
 const DIFF_FLAGS = '--no-ext-diff --no-textconv --no-color --binary --full-index'
 // Hash the full byte stream before limiting what leaves the Git snapshot.
@@ -83,8 +58,7 @@ async function codexGateEnabled($: EngineInterface) {
 async function reviewDiff($: EngineInterface, backend: Backend, family: string, mode: string | undefined,
   snapshot: NonNullable<Awaited<ReturnType<typeof gitSnapshot>>>, signal: AbortSignal) {
   const effort = 'medium'
-  // Even an explicitly bypassed parent gets a sandboxed reviewer.
-  const args = await permissionArgs($, backend, backend === 'codex' ? 'plan' : mode === 'bypassPermissions' ? 'default' : mode)
+  const args = await permissionArgs($, backend, reviewPermissionMode(backend, mode))
   const bin = backend === 'codex' ? await codexBin($) : await agyBin($)
   const model = await resolveModel($, family, backend, effort)
   const transport = transports[backend]

@@ -30,14 +30,19 @@ caches the resulting tool description for the session.
 
 1. **Spawn.** The hook observes enabled workers' `Agent` inputs and forwards
    them intact. It records model, effort, permission mode, directory and
-   worktree isolation. A startup barrier stops the first worker step racing the hook.
+   worktree isolation. It validates worker headers before launching. A startup
+   barrier stops the first worker step racing the hook.
    Workflow steps provide effort and can expose isolation through their active
    working directory. Worker registrations have an empty tool allowlist.
 2. **Policy.** The parent permission mode becomes CLI flags or thread overrides
    ([ADR 0005](decisions/0005-read-only-workers.md)). The bridge denies owned
    Agent calls and spawns that fail in the bridge before reaching core. Owned
    step failures return terminal text. For other steps, Claude Code receives
-   the original stream and its result or error.
+   the original stream and its result or error. A review lowers Codex to
+   hardened read-only exec. Antigravity reviews require a writable parent and
+   always use the terminal sandbox, even with permission bypass. The brief
+   forbids edits and the result reports how that ban is applied. Resumes retain
+   the review permissions.
 3. **Run.** The CLI runs as a child process. Its JSON event stream is mapped to
    progress. A `thinking` heartbeat every 60 seconds keeps the engine's stall watchdog
    from firing during silent commands.
@@ -67,7 +72,13 @@ caches the resulting tool description for the session.
    Agent and Workflow steps use the engine's worktree when exposed. The
    bridge records the path and starting commit, and Claude Code decides
    whether to clean up. For typed results the path appears in progress.
-8. **Workflow agents.** The bridge uses the input schema when a host exposes
+8. **Structured results.** The bridge strips the review and schema headers
+   before sending the brief to a worker. A review adds instructions for its
+   mode and defaults to the Stop gate's findings schema. An ordinary Agent
+   returns the JSON as text or in `SubagentHandback`. A subsequent engine turn
+   starts without a schema unless the new brief supplies a header. The last
+   result from a schema turn and its queued follow-ups is returned.
+9. **Workflow agents.** The bridge uses the input schema when a host exposes
    it with the `StructuredOutput` tool, with a prompt header as an explicit
    schema source for hosts that keep it private. Codex's strict conversion
    closes objects, requires nullable optional fields and omits their `null`
@@ -81,7 +92,7 @@ caches the resulting tool description for the session.
 
 The app-server transport initializes over JSON-RPC stdio and starts or resumes
 a persisted thread. It maps item notifications to progress and uses differences
-in cumulative token usage to account for each turn. Schema Workflows send
+in cumulative token usage to account for each turn. Schema runs send
 `outputSchema` with `turn/start`. The transport declines approval requests and
 returns an error for any other server request.
 
@@ -92,7 +103,8 @@ deadline. A definite turn-mismatch or no-active-turn rejection queues a
 follow-up. An ambiguous response surfaces a delivery warning. Accepted steers
 carry a client message ID. The bridge queues a follow-up if the turn completes
 without a `userMessage` echo for that ID. Drained follow-ups get a
-**Follow-up:** section.
+**Follow-up:** section in text answers. During schema runs the bridge queues
+messages for a separate `turn/start` so each request carries `outputSchema`.
 
 Initialization failures, unsupported methods and process exits before a
 `turn/start` request can fall back to exec. The bridge ends the run after an
