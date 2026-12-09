@@ -1,4 +1,6 @@
 import type { PluginOptions, Register, ToolCallResult } from 'claude-code'
+import { AGY_QUEUED } from './backends/agy-stream'
+import { STEER_UNCONFIRMED } from './backends/codex-app-server'
 import { bridgeError, hookError } from './errors'
 import { agentRegistrations, backendOf, resolveModel, type Backend } from './families'
 import { registerGate } from './gate'
@@ -6,7 +8,7 @@ import { GUIDE_HANDOFF, renderGuide, type GuideContribution } from './guide'
 import { AGY_READ_ONLY_ERROR, readOnly } from './permissions'
 import { stopActiveRuns } from './process'
 import { schemaObject, workflowPrompt } from './schema'
-import { agents, enqueue, messageWakes, pending, remember, spawning, type CodexAgent } from './state'
+import { agents, closing, enqueue, messageWakes, pending, remember, spawning, type CodexAgent } from './state'
 import { registerStep } from './step'
 import { jsonObject } from './text'
 import { checkHealth, reportHealth } from './health'
@@ -35,11 +37,14 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
     routing: registrations.map(r => `- \`${selected}:${r.name}\` — ${r.description}`).join('\n'),
     path: typeof options.guidePath === 'string' ? options.guidePath : undefined,
   }
+  const sent = selected === 'agy' ? AGY_QUEUED : 'Steered the running Codex turn.'
+  const unconfirmed = selected === 'agy' ? 'Antigravity inbox delivery is uncertain.' : STEER_UNCONFIRMED
 
   on('session.receive', async ($, e, next) => {
     if (e.agentId && messageWakes.has(e.agentId) && knownFamily(e.agentId)) {
-      const delivery = await enqueue($, e.agentId, e.text)
-      if (delivery) return { consumed: delivery === 'steered' ? 'Steered the running Codex turn.' : 'Queued in the running worker inbox.' }
+      const delivery = await enqueue($, e.agentId, e.text, undefined, next)
+      if (delivery) return { consumed: delivery === 'sent' ? sent
+        : delivery === 'unconfirmed' ? unconfirmed : 'Queued in the running worker inbox.' }
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -60,17 +65,20 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
     }
     // Letting core queue this delivery as well would restart the agent after
     // the bridge has already forwarded it to the worker.
-    const delivery = await enqueue($, id, e.message, e.tool_use_id)
+    const delivery = await enqueue($, id, e.message, e.tool_use_id, next)
     if (!delivery) return next(e)
-    const message = delivery === 'steered' ? 'Steered the running Codex turn.'
+    const message = delivery === 'sent' ? sent
+      : delivery === 'unconfirmed' ? unconfirmed
       : delivery === 'handled' ? 'Message already delivered.' : 'Message queued in the running worker inbox.'
     return { result: { success: true, message } }
   }).catch(($, e, next) => next(e))
-  if (selected === 'codex') on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
-    // Core aborts the worker's step and native stream together. Give Codex
-    // a chance to persist the interrupted turn before that abort.
-    if (typeof e.task_id === 'string' && knownFamily(e.task_id))
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    // Core aborts the worker's step and native stream together. Let live
+    // transports persist their interrupted state or release the input file.
+    if (typeof e.task_id === 'string' && knownFamily(e.task_id)) {
+      closing.add(e.task_id)
       await messageWakes.get(e.task_id)?.interrupt?.()
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
   on('session.end', async ($, e, next) => {
@@ -177,5 +185,5 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
   }).catch(($, e, next) => !next.called && enabled.has(e.subagentType)
     ? { deny: bridgeError(selected, hookError(next.error)) } : next(e))
 
-  registerStep(on, selected, enabled, discovered, knownFamily, selected === 'codex' && options.codexBackend !== 'exec')
+  registerStep(on, selected, enabled, discovered, knownFamily, options.codexBackend)
 }

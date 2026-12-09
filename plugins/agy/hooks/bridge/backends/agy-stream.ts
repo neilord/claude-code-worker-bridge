@@ -1,5 +1,23 @@
 import { short } from '../text'
+import { TAIL_INBOX } from './tail-inbox'
 import type { WorkerTransport } from './types'
+
+export const AGY_QUEUED = 'Queued for the next Antigravity turn in the same session.'
+export const AGY_EXIT = 'worker-bridge agy exit '
+const PIPELINE = [
+  TAIL_INBOX,
+  'shift',
+  '(exec "$@")',
+  // Report agy's exit even if the shell is still waiting for tail.
+  `printf "\\n${AGY_EXIT}%s\\n" "$?"`,
+  '}',
+].join('\n')
+
+export const agyInboxCommand = (path: string, argv: string[]) =>
+  ['sh', '-c', PIPELINE, 'worker-bridge-agy', path, ...argv]
+
+export const agyUserLine = (text: string) =>
+  JSON.stringify({ event: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n'
 
 export const agyStream: WorkerTransport = {
   schemaFlag: '--json-schema',
@@ -7,8 +25,7 @@ export const agyStream: WorkerTransport = {
   command({ bin, model, args, thread, prompt }) {
     const argv = [bin, '--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands',
       ...(model ? ['--model', model] : []), ...args, ...(thread ? ['--conversation', thread] : [])]
-    const input = JSON.stringify({ event: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] } }) + '\n'
-    return { argv, input }
+    return { argv, input: agyUserLine(prompt) }
   },
   // Antigravity stream-json: init (conversation id), step_update (tool steps,
   // streamed text) and a final result carrying the whole answer and usage.
@@ -32,13 +49,16 @@ export const agyStream: WorkerTransport = {
       const r = ev.result
       run.structuredOutput = r.structured_output
       run.answer = r.response || (run.structuredOutput === undefined ? '' : JSON.stringify(run.structuredOutput))
-      run.usage.input += r.usage?.input_tokens ?? 0
-      run.usage.cached += r.usage?.cache_read_tokens ?? 0
-      run.usage.output += (r.usage?.output_tokens ?? 0) + (r.usage?.thinking_tokens ?? 0)
+      // Each result reports cumulative usage for the agy process.
+      run.usage.input = r.usage?.input_tokens ?? 0
+      run.usage.cached = r.usage?.cache_read_tokens ?? 0
+      run.usage.output = (r.usage?.output_tokens ?? 0) + (r.usage?.thinking_tokens ?? 0)
       if (r.status && r.status !== 'SUCCESS') { stream.failed = true; run.failure += `\nstatus ${r.status}: ${short(r.error)}` }
       if (Array.isArray(r.denied_actions) && r.denied_actions.length) {
         // Not a failure by itself if agy still produced an answer; it explains an empty answer.
-        run.failure += `\nDenied actions: ${r.denied_actions.map((d: any) => d.display_name ?? d.action).join(', ')}`
+        const actions = r.denied_actions.map((d: any) => short(d.display_name ?? d.action))
+        stream.deniedActions = [...(stream.deniedActions ?? []), ...actions].slice(-20)
+        stream.deniedGit ||= r.denied_actions.some((d: any) => /\bgit\s/.test(`${d.display_name ?? ''} ${d.action ?? ''}`))
       }
       await record(`result ${r.status ?? 'unknown'} ${JSON.stringify(run.usage)}`)
     }

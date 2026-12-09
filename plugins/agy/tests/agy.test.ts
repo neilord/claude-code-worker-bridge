@@ -17,17 +17,30 @@ const AGY_STREAM = (conv: string, answer: string) =>
 const MODELS = 'claude-sonnet-5-4-high\tx\nclaude-sonnet-5-5-low\tx\nclaude-sonnet-5-5-high\tx\nclaude-opus-5-5-medium\tx\nclaude-opus-5-5-high\tx\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-xhigh\tx\ngemini-4-carbon-high\tc\n'
 
 type Row = { role: 'user' | 'assistant'; text: string }
+const LOG = '/home/me/.claude/worker-bridge-logs/agy-bridge-agent-1.abcdefgh.log'
 
 function host(
   on: On,
   transcript: Row[],
   stream = AGY_STREAM,
-  opts?: { tmpdir?: string; bypass?: boolean; settings?: object; onRun?: (argv: readonly string[]) => { exitCode: number; stdout: string; stderr: string } | undefined },
+  opts?: {
+    tmpdir?: string
+    bypass?: boolean
+    failAppendAt?: number
+    settings?: object
+    onRun?: (argv: readonly string[]) => { exitCode: number; stdout: string; stderr: string } | undefined
+    turns?: (signal: AbortSignal) => AsyncGenerator<string, void>
+  },
 ) {
   mock.clock(on)
   const store = new Map<string, unknown>()
   const runs: { argv: readonly string[]; input?: string; cwd?: string }[] = []
   const writes = new Map<string, string>()
+  const appends: string[] = []
+  const appendTimeouts: number[] = []
+  const inboxes = new Set<string>()
+  const lifecycle: string[] = []
+  let count = 0
   on('store.get', ($, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', ($, e) => (store.set(e.key, e.value), { value: undefined }) as never)
   const env = {
@@ -41,19 +54,56 @@ function host(
   const settingsPath = '/home/me/.gemini/antigravity-cli/settings.json'
   on('fs.exists', ($, e) => ({ value: e.path === settingsPath && opts?.settings !== undefined }) as never)
   on('fs.read', ($, e, next) => e.path === settingsPath && opts?.settings ? { value: JSON.stringify(opts.settings) } : next(e))
-  on('process.run', ($, e) => ({ value: opts?.onRun?.(e.argv) ?? { exitCode: 0, stdout: MODELS, stderr: '' } }) as never)
+  on('process.run', ($, e) => {
+    const { argv } = e
+    const result = (stdout = '') => ({ value: { exitCode: 0, stdout, stderr: '' } }) as never
+    if (argv[3] === 'worker-bridge-log') return result(LOG + '\n')
+    if (argv[3] === 'worker-bridge-agy-inbox') {
+      expect(argv[2]).toContain('umask 077')
+      expect(argv[2]).toContain('mktemp -d')
+      const dir = `${argv[4]}/agy.${++count}`
+      inboxes.add(dir)
+      inboxes.add(`${dir}/inbox`)
+      return result(dir + '\n')
+    }
+    if (argv[3] === 'worker-bridge-agy-write') {
+      expect(inboxes.has(argv[4]!)).toBe(true)
+      expect(argv[2]).toContain('cat >> "$1"')
+      appends.push(e.init?.stdin ?? '')
+      appendTimeouts.push(e.init?.timeoutMs ?? 0)
+      expect(argv[5]).toBe(String(new TextEncoder().encode(e.init?.stdin ?? '').length))
+      if (appends.length === opts?.failAppendAt) return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+      return result()
+    }
+    if ((argv[0] === 'rm' || argv[0] === 'rmdir') && inboxes.delete(argv.at(-1)!)) {
+      lifecycle.push(argv[0])
+      return result()
+    }
+    const override = opts?.onRun?.(argv)
+    return override ? { value: override } as never : result(MODELS)
+  })
   on('session.messages', ($, e) =>
     (e.as === 'api'
       ? { value: transcript.map(m => ({ role: m.role, content: [{ type: 'text', text: m.text }] })) }
       : { value: transcript.map(m => ({ role: m.role, text: m.text, toolUses: [] })) }) as never,
   )
   on('agent.spawn', () => ({ model: 'inherit', agentId: 'agent-1' }))
-  on('process.spawn', async function* ($, e) {
+  on('process.spawn', async function* ($, e, next) {
     runs.push({ argv: e.argv, input: e.input, cwd: e.cwd })
-    yield { stream: 'stdout' as const, text: stream('conv-9', `answer ${runs.length}`) }
-    return { value: { code: 0, signal: null } } as never
+    if (e.argv[3] === 'worker-bridge-agy') {
+      expect(inboxes.has(e.argv[4]!)).toBe(true)
+      expect(e.input).toBeUndefined()
+      expect(e.argv[2]).toContain('tail -n +1 -f')
+    }
+    try {
+      yield { stream: 'stdout' as const, text: stream('conv-9', `answer ${runs.length}`) }
+      if (opts?.turns) for await (const text of opts.turns(next.signal)) yield { stream: 'stdout' as const, text }
+      return { value: { code: 0, signal: null } } as never
+    } finally {
+      lifecycle.push('closed')
+    }
   })
-  return { runs, writes }
+  return { runs, writes, appends, appendTimeouts, inboxes, lifecycle, store }
 }
 
 function promptOf(input?: string): string {
@@ -62,8 +112,14 @@ function promptOf(input?: string): string {
   return event.message.content[0].text
 }
 
+const turn = ($: Engine, index = 0, effort?: 'low' | 'medium' | 'max') =>
+  $.turn.step({ turnId: 'turn-1', index, model: 'claude', messageCount: 1, agentId: 'agent-1', effort })
+
 async function step($: Engine, index: number, effort?: 'low' | 'medium' | 'max') {
-  const stream = $.turn.step({ turnId: 'turn-1', index, model: 'claude', messageCount: 1, agentId: 'agent-1', effort })
+  return drain(turn($, index, effort))
+}
+
+async function drain(stream: ReturnType<typeof turn>) {
   const chunks: unknown[] = []
   while (true) {
     const s = await stream.next()
@@ -74,7 +130,7 @@ async function step($: Engine, index: number, effort?: 'low' | 'medium' | 'max')
 
 test('agy disables slash expansion even when the brief starts with a slash command', async ($, on) => {
   const prompt = '/swarm is a literal string in this brief.'
-  const { runs } = host(on, [{ role: 'user', text: prompt }])
+  const { runs, appends } = host(on, [{ role: 'user', text: prompt }])
   const spawned = await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt } as never)
   expect(spawned.model).toBe('gemini-4-neon-high')
 
@@ -85,7 +141,7 @@ test('agy disables slash expansion even when the brief starts with a slash comma
   expect(result.usage?.input_tokens).toBe(60)
   expect(result.usage?.cache_read_input_tokens).toBe(40)
   expect(runs[0]?.argv).not.toContain(prompt)
-  expect(promptOf(runs[0]?.input)).toBe(prompt)
+  expect(promptOf(appends[0])).toBe(prompt)
   expect(runs[0]?.argv).toContain('--disable-slash-commands')
   expect(runs[0]?.argv).toContain('stream-json')
   expect(runs[0]?.argv).toContain('--sandbox')
@@ -99,6 +155,133 @@ test('agy refuses read-only spawns, including missing and unknown modes', async 
     expect(spawned.deny).toContain('unavailable in read-only permission modes')
   }
   expect(runs).toHaveLength(0)
+})
+
+const resultLine = (response: string, input: number, cached: number, output: number) =>
+  JSON.stringify({ event: 'result', result: {
+    status: 'SUCCESS', response, usage: { input_tokens: input, cache_read_tokens: cached, output_tokens: output, thinking_tokens: 3 },
+  } }) + '\n'
+
+test('SendMessage and receive queue separate Antigravity turns in one process and count cumulative usage once', async ($, on) => {
+  const h = host(on, [{ role: 'user', text: 'Initial.' }], AGY_STREAM, {
+    async *turns() {
+      yield resultLine('Second answer.', 160, 60, 12)
+      yield resultLine('Third answer.', 210, 70, 16)
+    },
+  })
+  on('agent.list', () => ({ value: [{ id: 'agent-1', name: 'worker', status: 'running', type: 'agy:neon' }] }) as never)
+  on('tool.call', { tool: 'SendMessage' }, () => ({ result: { core: true } }) as never)
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Initial.' } as never)
+  const stream = turn($)
+  expect((await stream.next()).value).toMatchObject({ text: expect.stringContaining('(running)') })
+  const message = { tool: 'SendMessage', to: 'worker', message: 'Second.\nStill one line.', tool_use_id: 'follow-1' } as never
+  const queued = 'Queued for the next Antigravity turn in the same session.'
+  expect((await $.tool.call(message)).result).toEqual({ success: true, message: queued })
+  expect((await $.tool.call(message)).result).toEqual({ success: true, message: 'Message already delivered.' })
+  const received = await $.session.receive({ agentId: 'agent-1', origin: { kind: 'peer' }, text: 'Third.' })
+  expect(received.consumed).toBe(queued)
+  expect(h.appends.map(promptOf)).toEqual(['Initial.', 'Second.\nStill one line.', 'Third.'])
+  const { result, chunks } = await drain(stream)
+  expect(chunks).toContainEqual({ kind: 'thinking', index: 0, text: queued + '\n' })
+  expect(h.runs).toHaveLength(1)
+  expect(h.lifecycle).toEqual(['closed', 'rm', 'rmdir'])
+  expect(h.inboxes.size).toBe(0)
+  expect(result.answer).toBe('answer 1\n\n---\n\n**Follow-up:** Second.\nStill one line.\n\nSecond answer.\n\n---\n\n**Follow-up:** Third.\n\nThird answer.')
+  expect(result.usage).toMatchObject({ input_tokens: 140, cache_read_input_tokens: 70, output_tokens: 19 })
+  expect((await $.tool.call({ tool: 'SendMessage', to: 'worker', message: 'After close.', tool_use_id: 'late' } as never)).result)
+    .toEqual({ core: true })
+})
+
+test('agy drains older inbox messages in order when the current turns finish', async ($, on) => {
+  const h = host(on, [{ role: 'user', text: 'Initial.' }], AGY_STREAM, {
+    async *turns() {
+      expect(h.appends.map(promptOf)).toEqual(['Initial.', 'Older.', 'Newer.'])
+      yield resultLine('Older answer.', 120, 110, 12) + resultLine('Newer answer.', 130, 140, 14)
+    },
+  })
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Initial.' } as never)
+  const stream = turn($)
+  await stream.next()
+  h.store.set('inbox:agent-1', { pending: [{ text: 'Older.' }], transcript: [], turnId: 'turn-1' })
+  expect((await $.session.receive({ agentId: 'agent-1', origin: { kind: 'peer' }, text: 'Newer.' })).consumed)
+    .toContain('worker inbox')
+  expect(h.appends.map(promptOf)).toEqual(['Initial.'])
+  const { result } = await drain(stream)
+  expect(result.answer).toContain('**Follow-up:** Older.\n\nOlder answer.')
+  expect(result.answer).toContain('**Follow-up:** Newer.\n\nNewer answer.')
+  expect(result.usage).toMatchObject({ input_tokens: 0, cache_read_input_tokens: 140, output_tokens: 17 })
+  expect(h.runs).toHaveLength(1)
+  expect(h.inboxes.size).toBe(0)
+})
+
+test('an agy exit before all queued results closes tail and reports the missing turn', async ($, on) => {
+  const h = host(on, [{ role: 'user', text: 'Initial.' }], AGY_STREAM, {
+    async *turns() { yield 'worker-bridge agy exit 4\n' },
+  })
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Initial.' } as never)
+  const stream = turn($)
+  await stream.next()
+  await $.session.receive({ agentId: 'agent-1', origin: { kind: 'peer' }, text: 'Follow-up.' })
+  const { result } = await drain(stream)
+  expect(result.answer).toContain('Antigravity exited 4')
+  expect(result.answer).toContain('Received 1 of 2 Antigravity turn results.')
+  expect(h.lifecycle).toEqual(['closed', 'rm', 'rmdir'])
+  expect(h.inboxes.size).toBe(0)
+})
+
+test('a large Antigravity prompt is appended as one byte-counted line with a scaled timeout', async ($, on) => {
+  const prompt = 'λ'.repeat(80000)
+  const h = host(on, [{ role: 'user', text: prompt }])
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt } as never)
+  expect((await step($, 0)).result.answer).toBe('answer 1')
+  expect(h.appends[0]?.split('\n')).toHaveLength(2)
+  expect(promptOf(h.appends[0]).length).toBe(prompt.length)
+  expect(h.appendTimeouts[0]).toBeGreaterThan(2000)
+})
+
+test('a failed Antigravity append closes the stream without replaying the message', async ($, on) => {
+  const h = host(on, [{ role: 'user', text: 'Initial.' }], AGY_STREAM, { failAppendAt: 2 })
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Initial.' } as never)
+  const stream = turn($)
+  await stream.next()
+  const message = { tool: 'SendMessage', to: 'agent-1', message: 'Maybe delivered.', tool_use_id: 'uncertain' } as never
+  expect((await $.tool.call(message)).result).toMatchObject({ message: 'Antigravity inbox delivery is uncertain.' })
+  expect((await $.tool.call(message)).result).toMatchObject({ message: 'Message already delivered.' })
+  const { result } = await drain(stream)
+  expect(result.answer).toContain('Could not append to the Antigravity inbox')
+  expect(h.appends.map(promptOf)).toEqual(['Initial.', 'Maybe delivered.'])
+  expect(h.runs).toHaveLength(1)
+  expect(h.inboxes.size).toBe(0)
+})
+
+for (const reason of ['TaskStop', 'session end'] as const) {
+  test(`${reason} closes the Antigravity process, removes its inbox and retains its conversation`, async ($, on) => {
+    const h = host(on, [{ role: 'user', text: 'Initial.' }])
+    on('tool.call', { tool: 'TaskStop' }, () => ({ result: { stopped: true } }))
+    on('session.end', ($, e) => ({ sessionId: e.sessionId }))
+    const spawn = { subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Initial.' } as never
+    await $.agent.spawn(spawn)
+    const stream = turn($)
+    expect((await stream.next()).value).toMatchObject({ text: expect.stringContaining('(running)') })
+    if (reason === 'TaskStop') await $.tool.call({ tool: 'TaskStop', task_id: 'agent-1', tool_use_id: 'stop' } as never)
+    else await $.session.end({ reason: 'other', sessionId: 'fixture' } as never)
+    const { result } = await drain(stream)
+    expect(result.answer).toContain('Antigravity stopped. Thread conv-9 can be resumed.')
+    expect(h.store.get('agent:agent-1')).toMatchObject({ thread: 'conv-9' })
+    expect(h.lifecycle).toEqual(['closed', 'rm', 'rmdir'])
+    expect(h.inboxes.size).toBe(0)
+  })
+}
+
+test('abandoning the Antigravity step closes its process and removes its inbox', async ($, on) => {
+  const h = host(on, [{ role: 'user', text: 'Initial.' }])
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Initial.' } as never)
+  const stream = turn($)
+  expect((await stream.next()).value).toMatchObject({ text: expect.stringContaining('(running)') })
+  await stream.return(undefined as never)
+  expect(h.store.get('agent:agent-1')).toMatchObject({ thread: 'conv-9' })
+  expect(h.lifecycle).toEqual(['closed', 'rm', 'rmdir'])
+  expect(h.inboxes.size).toBe(0)
 })
 
 test('agy retries model discovery after a failed CLI call, then caches the catalog', async ($, on) => {
@@ -122,14 +305,14 @@ test('agy retries model discovery after a failed CLI call, then caches the catal
 
 test('agy resumes a writable conversation with the same permission mode and stdin format', async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Look.' }]
-  const { runs } = host(on, transcript)
+  const { runs, appends } = host(on, transcript)
   await $.agent.spawn({ subagentType: 'agy:neon', prompt: 'Look.', permissionMode: 'default' } as never)
   await step($, 0)
   transcript.push({ role: 'assistant', text: 'answer 1' }, { role: 'user', text: 'Again.' })
   await step($, 0)
   expect(runs[0]?.argv).not.toContain('--conversation')
   expect(runs[1]?.argv).toEqual(expect.arrayContaining(['--sandbox', '--mode', 'accept-edits', '--conversation', 'conv-9']))
-  expect(promptOf(runs[1]?.input)).toBe('Again.')
+  expect(promptOf(appends[1])).toBe('Again.')
 })
 
 test('agy uses its sandbox by default and reserves permission bypass for explicit bypass', async ($, on) => {
@@ -212,6 +395,25 @@ test('denied actions with no answer surface as a failure', async ($, on) => {
   expect(result.answer).toContain('Denied actions: Edit')
 })
 
+test('a denied Git command explains out-of-workspace metadata for a linked worktree', async ($, on) => {
+  const cwd = '/src/repo/.claude/worktrees/x'
+  const h = host(on, [{ role: 'user', text: 'Check status.' }], () => JSON.stringify({
+    event: 'result', result: { status: 'SUCCESS', response: '', denied_actions: [
+      { action: 'unsandboxed(git status --short)', display_name: 'git status --short' },
+    ] },
+  }) + '\n', {
+    onRun: argv => argv.includes('--git-common-dir')
+      ? { exitCode: 0, stdout: `${cwd}\n/src/repo/.git/worktrees/x\n/src/repo/.git\n`, stderr: '' }
+      : undefined,
+  })
+  await $.agent.spawn({ subagentType: 'agy:neon', prompt: 'Check status.', cwd, permissionMode: 'auto' } as never)
+  const { result } = await step($, 0)
+  expect(result.answer).toContain('Denied actions: git status --short')
+  expect(result.answer).toContain('Git metadata outside the Antigravity workspace')
+  expect(result.answer).toContain('git --no-optional-locks status --short')
+  expect(h.runs[0]?.argv).not.toContain('--add-dir')
+})
+
 test('agy starts in its new worktree and removes it through git when clean', async ($, on) => {
   const cmds: string[] = []
   const wtPath = '/src/repo/.claude/worktrees/agy-agent-1'
@@ -291,7 +493,7 @@ test('Antigravity on its own adds only its enabled menu and the shared rules', {
   expect(description).toBe([
     'Launch an agent.\n\n## Choosing a worker\n',
     ...[...registered].map(([name, note]) => `- \`agy:${name}\` — ${note}`),
-    '\nVerify with a different model family than the builder. Workers process follow-ups between runs.',
+    '\nVerify with a different model family than the builder. Use SendMessage for follow-ups.',
   ].join('\n'))
 })
 
@@ -322,6 +524,34 @@ test('Antigravity relays the stream-json structured result as a Workflow tool ca
   expect(promptOf(runs[0]?.input)).toBe('Return ok.')
   expect(writes.get('/tmp/schema-agy')).toBe(SCHEMA)
   expect(commands[1]).toEqual(['rm', '-f', '--', '/tmp/schema-agy'])
+})
+
+test('a mid-run message for a schema turn is sent in a separate schema invocation', async ($, on) => {
+  const h = host(on, [], (_conv, answer) => [
+    { event: 'init', conversation_id: 'conv-9', init: {} },
+    { event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', tool_name: 'read_file' } },
+    { event: 'result', result: { status: 'SUCCESS', structured_output: { ok: answer === 'answer 2' } } },
+  ].map(event => JSON.stringify(event)).join('\n') + '\n', {
+    onRun: argv => argv[0] === 'mktemp'
+      ? { exitCode: 0, stdout: '/tmp/schema-agy\n', stderr: '' }
+      : undefined,
+  })
+  await $.agent.spawn({
+    subagentType: 'agy:neon', prompt: `Worker output schema: ${SCHEMA}\n\nReturn ok.`,
+    workflow: WORKFLOW, permissionMode: 'default',
+  } as never)
+  const stream = turn($)
+  expect((await stream.next()).value).toMatchObject({ text: expect.stringContaining('(running)') })
+  expect((await $.session.receive({ agentId: 'agent-1', origin: { kind: 'peer' }, text: 'Set ok to true.' })).consumed)
+    .toContain('worker inbox')
+  expect(h.appends).toHaveLength(0)
+  expect(h.runs).toHaveLength(1)
+  const { result } = await drain(stream)
+  expect(h.runs.map(run => promptOf(run.input))).toEqual(['Return ok.', 'Set ok to true.'])
+  expect(h.runs.every(run => run.argv.includes('--json-schema'))).toBe(true)
+  expect(h.runs[1]?.argv).toEqual(expect.arrayContaining(['--conversation', 'conv-9']))
+  expect(result.toolUses).toEqual([{ name: 'StructuredOutput', input: { ok: true } }])
+  expect(h.appends).toHaveLength(0)
 })
 
 test('Antigravity uses the structured tool schema when the host exposes it', async ($, on) => {

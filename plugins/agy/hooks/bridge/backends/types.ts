@@ -4,6 +4,8 @@ export type Run = { answer: string; structuredOutput?: unknown; thread?: string;
 export type StreamContext = {
   run: Run
   failed: boolean
+  deniedActions?: string[]
+  deniedGit?: boolean
   onThread: (thread: string) => Promise<void>
   record: (text: string, force?: boolean) => Promise<void>
 }
@@ -37,6 +39,5 @@ export type ConnectionOptions = Pick<CommandOptions, 'bin' | 'model' | 'effort' 
 
 export type WorkerConnection = {
   turn: (prompt: string, note: string) => AsyncGenerator<string, Run>
-  send: (text: string) => Promise<boolean>
   close: () => Promise<void>
 }

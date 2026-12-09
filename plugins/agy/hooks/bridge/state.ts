@@ -1,4 +1,4 @@
-import type { EngineInterface } from 'claude-code'
+import type { EngineInterface, NextBudget } from 'claude-code'
 import { backendOf, type Backend } from './families'
 import type { Schema } from './schema'
 import { cleanMessage } from './text'
@@ -43,11 +43,11 @@ export const spawning = new Set<Promise<void>>()
 const inboxLocks = new Map<string, Promise<unknown>>()
 export const messageWakes = new Map<string, {
   queued: () => void
-  send?: (text: string) => Promise<boolean>
+  send?: (text: string, hasPending: boolean, remainingMs: number, toolId?: string) => Promise<boolean | 'unconfirmed'>
   interrupt?: () => Promise<void>
 }>()
 export const closing = new Set<string>()
-type Delivery = { text: string; toolId?: string }
+export type Delivery = { text: string; toolId?: string }
 type Inbox = {
   pending: Delivery[]
   turnId?: string
@@ -69,20 +69,31 @@ export async function withInbox<T>(agentId: string, action: () => Promise<T>): P
   finally { if (inboxLocks.get(agentId) === current) inboxLocks.delete(agentId) }
 }
 
-export async function enqueue($: EngineInterface, agentId: string, message: string, toolId?: string) {
+export async function enqueue(
+  $: EngineInterface, agentId: string, message: string, toolId?: string,
+  limits?: { budget: NextBudget; signal: AbortSignal },
+) {
   const text = cleanMessage(message)
+  const deadline = limits ? await $.clock.now() + limits.budget.remainingMs : Infinity
   return withInbox(agentId, async () => {
-    if (closing.has(agentId)) return false
+    if (closing.has(agentId) || limits?.signal.aborted) return false
     if (!text) return 'queued'
     const inbox = await readInbox($, agentId)
     if (toolId && inbox.toolIds?.includes(toolId))
       return inbox.pending.some(entry => entry.toolId === toolId) ? 'queued' : 'handled'
     const wake = messageWakes.get(agentId)
     const toolIds = toolId ? [...(inbox.toolIds ?? []), toolId] : inbox.toolIds
-    // Reserve the tool ID before steering. Once Codex accepts it, a failed
+    if (closing.has(agentId) || limits?.signal.aborted) return false
+    // Reserve the tool ID before forwarding. Once the CLI accepts it, a failed
     // store write must not send a duplicate through Claude Code.
     if (toolId && wake?.send) await $.store.set(`inbox:${agentId}`, { ...inbox, toolIds })
-    if (await wake?.send?.(text)) return 'steered'
+    if (wake?.send) {
+      // Engine budget excludes some $ calls. The wall-clock deadline also
+      // accounts for time spent behind earlier deliveries in the inbox lock.
+      const remainingMs = limits ? Math.min(limits.budget.remainingMs, deadline - await $.clock.now()) : Infinity
+      const sent = await wake.send(text, inbox.pending.length > 0, remainingMs, toolId)
+      if (sent) return sent === 'unconfirmed' ? sent : 'sent'
+    }
     try {
       await $.store.set(`inbox:${agentId}`, { ...inbox, toolIds, pending: [...inbox.pending, { text, toolId }] })
     } catch (error) {
@@ -95,14 +106,60 @@ export async function enqueue($: EngineInterface, agentId: string, message: stri
   })
 }
 
+export async function prependInbox($: EngineInterface, agentId: string, pending: Delivery[]) {
+  await withInbox(agentId, async () => {
+    const inbox = await readInbox($, agentId)
+    await $.store.set(`inbox:${agentId}`, { ...inbox, pending: [...pending, ...inbox.pending] })
+  })
+}
+
 export async function drainInbox($: EngineInterface, agentId: string): Promise<string[]> {
   return withInbox(agentId, async () => {
+    if (closing.has(agentId)) return []
     const inbox = await readInbox($, agentId)
+    if (closing.has(agentId)) return []
     const follow = inbox.pending.map(entry => entry.text).filter(Boolean)
     if (inbox.pending.length) await $.store.set(`inbox:${agentId}`, { ...inbox, pending: [] })
     // Coordinate the final empty check and core delivery with enqueue.
     if (!follow.length) closing.add(agentId)
     return follow
+  })
+}
+
+export async function flushInbox(
+  $: EngineInterface,
+  agentId: string,
+  signal: AbortSignal,
+  ready: () => boolean,
+  send?: (text: string) => Promise<void>,
+): Promise<boolean> {
+  return withInbox(agentId, async () => {
+    // A concurrent SendMessage can add a turn before we acquire the lock.
+    if (signal.aborted || closing.has(agentId) || !ready()) return false
+    if (!send) {
+      closing.add(agentId)
+      return true
+    }
+    const inbox = await readInbox($, agentId)
+    if (signal.aborted || closing.has(agentId)) return false
+    if (!inbox.pending.length) {
+      closing.add(agentId)
+      return true
+    }
+    await $.store.set(`inbox:${agentId}`, { ...inbox, pending: [] })
+    let remaining = 0
+    try {
+      for (const { text } of inbox.pending) {
+        if (signal.aborted) break
+        remaining++
+        if (text) await send(text)
+      }
+    } finally {
+      // A write can fail after reaching the file. Preserve only unattempted lines.
+      if (remaining < inbox.pending.length)
+        await $.store.set(`inbox:${agentId}`, { ...inbox, pending: inbox.pending.slice(remaining) })
+    }
+    return false
   })
 }
 

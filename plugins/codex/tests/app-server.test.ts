@@ -1,7 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { EngineInterface, On } from 'claude-code'
+import { connectCodexAppServer } from '../hooks/bridge/backends/codex-app-server'
 import { VERSION } from '../hooks/bridge/families'
+import { enqueue, messageWakes, withInbox } from '../hooks/bridge/state'
 
 const THREAD = 'app-thread'
 const ROOT = '/fixture/claude/worker-bridge-logs'
@@ -15,6 +17,18 @@ type FixtureOptions = {
   fail?: 'initialize' | 'initialize-timeout' | 'method-not-found' | 'spawn' | 'early-exit' | 'late-exit' | 'turn-error'
   serverRequests?: string[]
   override?: boolean
+  noEcho?: boolean
+  steerError?: 'timeout' | 'unrelated' | 'no-active'
+  partialWrite?: 'turn/start' | 'turn/steer'
+  wrongPolicy?: 'sandbox' | 'network' | 'approval'
+  finishOnInterrupt?: boolean
+  holdExit?: boolean
+}
+
+function gate() {
+  let release!: () => void
+  const waiting = new Promise<void>(resolve => { release = resolve })
+  return { waiting, release }
 }
 
 function host(on: On, options: FixtureOptions = {}) {
@@ -25,18 +39,22 @@ function host(on: On, options: FixtureOptions = {}) {
   const git: string[][] = []
   const runs: { argv: readonly string[]; input?: string; cwd?: string }[] = []
   const writes: any[] = []
+  const appends: { message: any; timeoutMs: number; bytes: number }[] = []
+  const logCommands: string[] = []
   const logs: string[] = []
   const modes = new Map<string, number>()
   const lifecycle: string[] = []
   const rows: { role: string; text: string }[] = []
   let worktree: string | undefined
-  let dirty = false
+  let status = ''
   let inboxCount = 0
   let cwd = REPO
   let wake: (() => void) | undefined
   let finishTurn: (() => void) | undefined
   let initialize!: () => void
   const initializing = new Promise<void>(resolve => { initialize = resolve })
+  const steering = gate()
+  const exiting = gate()
   const inboxes = new Map<string, string>()
   const output: string[] = []
   const emit = (...messages: object[]) => {
@@ -54,6 +72,7 @@ function host(on: On, options: FixtureOptions = {}) {
   on('fs.write', ($, e) => {
     expect(e.path.endsWith('.log')).toBe(true)
     logs.push(e.text)
+    if (/\] stopped\n$/.test(e.text)) lifecycle.push('stop recorded')
     return { value: undefined }
   })
   on('process.run', ($, e) => {
@@ -61,7 +80,10 @@ function host(on: On, options: FixtureOptions = {}) {
     const result = (stdout = '', exitCode = 0) => ({
       value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
     })
-    if (argv[3] === 'worker-bridge-log') return result(`${ROOT}/codex-bridge-app-agent.fixture.log\n`)
+    if (argv[3] === 'worker-bridge-log') {
+      logCommands.push(argv[2]!)
+      return result(`${ROOT}/codex-bridge-app-agent.fixture.log\n`)
+    }
     if (argv[3] === 'worker-bridge-app-server-inbox') {
       expect(argv[2]).toContain('umask 077')
       expect(argv[2]).toContain('mktemp -d')
@@ -76,17 +98,32 @@ function host(on: On, options: FixtureOptions = {}) {
     if (argv[3] === 'worker-bridge-app-server-write') {
       const path = argv[4]!
       expect(modes.get(path)).toBe(0o600)
-      expect(argv[2]).toContain('>> "$1"')
-      expect(e.init?.stdin?.endsWith('\n')).toBe(true)
-      inboxes.set(path, (inboxes.get(path) ?? '') + (e.init?.stdin ?? ''))
+      expect(argv[2]).toContain('cat >> "$1"')
+      const stdin = e.init?.stdin!
+      expect(stdin.split('\n')).toHaveLength(2)
+      expect(stdin.endsWith('\n')).toBe(true)
+      const bytes = new TextEncoder().encode(stdin).length
+      expect(argv[5]).toBe(String(bytes))
+      const message = JSON.parse(stdin)
+      appends.push({ message, timeoutMs: e.init?.timeoutMs ?? 0, bytes })
+      if (options.partialWrite && message.method === options.partialWrite) {
+        inboxes.set(path, (inboxes.get(path) ?? '') + stdin.slice(0, -5))
+        wake?.()
+        return result('', 1)
+      }
+      inboxes.set(path, (inboxes.get(path) ?? '') + stdin)
       wake?.()
       return result()
     }
     if (argv[0] === 'rm' || argv[0] === 'rmdir') {
       const path = argv.at(-1)!
+      if (argv[1] === '-rf') {
+        inboxes.delete(`${path}/inbox`)
+        modes.delete(`${path}/inbox`)
+        lifecycle.push('removed inbox')
+      } else lifecycle.push(`removed ${argv[0]}`)
       inboxes.delete(path)
       modes.delete(path)
-      lifecycle.push(`removed ${argv[0]}`)
       return result()
     }
     if (argv[0] === 'git') {
@@ -96,7 +133,7 @@ function host(on: On, options: FixtureOptions = {}) {
       if (argv.includes('info/exclude')) return result(`${REPO}/.git/info/exclude`)
       if (argv.includes('add')) { worktree = argv.at(-2); return result() }
       if (argv.includes('remove')) { worktree = undefined; lifecycle.push('removed worktree'); return result() }
-      if (argv.includes('status')) return result(dirty ? '?? marker.txt' : '')
+      if (argv.includes('status')) return result(status)
     }
     return result('{"models":[{"slug":"gpt-6.2-sol","visibility":"list"}]}')
   })
@@ -114,6 +151,7 @@ function host(on: On, options: FixtureOptions = {}) {
     expect(modes.get(path.replace(/\/inbox$/, ''))).toBe(0o700)
     expect(e.input).toBeUndefined()
     let offset = 0
+    let partial = ''
     let turnCount = 0
     let answer = ''
     let completedRequests = 0
@@ -146,8 +184,10 @@ function host(on: On, options: FixtureOptions = {}) {
           break
         case 'thread/start':
         case 'thread/resume':
-          reply({ thread: { id: THREAD }, approvalPolicy: 'never', sandbox: msg.params.sandbox === 'danger-full-access'
-            ? { type: 'dangerFullAccess' } : { type: 'workspaceWrite', networkAccess: e.argv.at(-1)?.endsWith('=true') } })
+          reply({ thread: { id: THREAD }, approvalPolicy: options.wrongPolicy === 'approval' ? 'on-request' : 'never',
+            sandbox: options.wrongPolicy === 'sandbox' || msg.params.sandbox === 'danger-full-access' ? { type: 'dangerFullAccess' }
+              : { type: 'workspaceWrite', networkAccess: options.wrongPolicy === 'network' || e.argv.at(-1)?.endsWith('=true') },
+          })
           if (msg.method === 'thread/resume') {
             resumed = true
             emit({ ...usage(3), params: { ...usage(3).params, turnId: 'previous-turn' } })
@@ -168,19 +208,30 @@ function host(on: On, options: FixtureOptions = {}) {
           else complete()
           break
         case 'turn/steer':
+          steering.release()
           if (options.mismatch) {
             complete()
-            error(-32602, 'expected turn is no longer active')
+            error(-32602, 'expected active turn id `turn-1` but found `turn-2`')
             if (options.exitOnMismatch) output.push('worker-bridge app-server exit 0\n')
-          } else {
+          } else if (options.steerError === 'no-active') {
+            complete()
+            error(-32600, 'no active turn to steer')
+          } else if (options.steerError === 'unrelated') {
+            error(-32000, 'steer response failed')
+          } else if (options.steerError === 'timeout') {
             answer = msg.params.input[0].text
+          } else {
+            const item = { id: 'message-' + msg.id, type: 'userMessage',
+              clientId: options.noEcho ? 'some-other-client-id' : msg.params.clientUserMessageId, content: msg.params.input }
+            if (!options.noEcho) answer = msg.params.input[0].text
+            emit(event('item/started', { item }), event('item/completed', { item }))
             reply({ turnId: turn().id })
           }
           break
         case 'turn/interrupt':
           lifecycle.push('interrupted')
+          complete(options.finishOnInterrupt ? 'completed' : 'interrupted')
           reply({})
-          complete('interrupted')
           break
         default:
           if (typeof msg.id === 'string' && ++completedRequests === options.serverRequests?.length) complete()
@@ -194,7 +245,9 @@ function host(on: On, options: FixtureOptions = {}) {
       while (!halted) {
         const appended = inboxes.get(path)?.slice(offset) ?? ''
         offset += appended.length
-        for (const line of appended.split('\n').filter(Boolean)) handle(JSON.parse(line))
+        const lines = (partial + appended).split('\n')
+        partial = lines.pop()!
+        for (const line of lines.filter(Boolean)) handle(JSON.parse(line))
         const chunk = output.shift()
         if (chunk) yield { stream: 'stdout', text: chunk }
         else await new Promise<void>(resolve => { wake = resolve })
@@ -203,10 +256,12 @@ function host(on: On, options: FixtureOptions = {}) {
     } finally {
       next.signal.removeEventListener('abort', abort)
       lifecycle.push('child closed')
+      if (options.holdExit) await exiting.waiting
     }
   })
-  return { clock, runs, writes, logs, modes, rows, store, initializing, lifecycle, git,
-    finish: () => finishTurn?.(), setCwd: (path: string) => { cwd = path }, setDirty: () => { dirty = true } }
+  return { clock, runs, writes, appends, logCommands, logs, modes, rows, store, initializing, lifecycle, git,
+    steering: steering.waiting, releaseExit: exiting.release, finish: () => finishTurn?.(),
+    setCwd: (path: string) => { cwd = path }, setDirty: (value = '?? marker.txt') => { status = value } }
 }
 
 const turn = ($: Engine, turnId = 'host-turn') =>
@@ -235,7 +290,7 @@ test('app-server handshakes honestly, persists its thread, maps progress and cou
   expect(progress).toContain('$ printf ok (exit 0)\nok\n')
   expect(result.answer).toBe('answer 1')
   expect(result.usage).toMatchObject({ input_tokens: 120, cache_read_input_tokens: 80, output_tokens: 14 })
-  expect(h.lifecycle).toEqual(['child closed', 'removed rm', 'removed rmdir'])
+  expect(h.lifecycle).toEqual(['removed inbox', 'child closed'])
   expect(h.modes.size).toBe(0)
   expect(h.logs.at(-1)).toContain('backend: codex app-server')
 })
@@ -269,9 +324,107 @@ for (const mismatch of [false, true]) {
     } else {
       expect(steers).toHaveLength(2)
       expect(starts).toEqual(['Initial fixture task.'])
-      expect(progress).toContain('Steered the running Codex turn.\n')
+      expect(progress.filter(text => text === 'Steered the running Codex turn.\n')).toHaveLength(2)
       expect(result.answer).toBe('Last steering fixture.')
     }
+  })
+}
+
+test('an accepted steer missing its client-ID echo becomes one follow-up', async ($, on) => {
+  const h = host(on, { hold: true, noEcho: true })
+  await spawn($, 'default')
+  const stream = turn($)
+  await stream.next()
+  const message = { tool: 'SendMessage', to: 'app-agent', message: 'Boundary steer.', tool_use_id: 'boundary' } as never
+  await $.tool.call(message)
+  await $.tool.call(message)
+  h.finish()
+  const { progress, result } = await drain(stream)
+  expect(h.writes.filter(m => m.method === 'turn/steer')).toHaveLength(1)
+  expect(h.writes.filter(m => m.method === 'turn/start').map(m => m.params.input[0].text))
+    .toEqual(['Initial fixture task.', 'Boundary steer.'])
+  expect(progress).not.toContain('Steered the running Codex turn.\n')
+  expect(result.answer).toContain('**Follow-up:** Boundary steer.\n\nanswer 2')
+})
+
+test('a no-active-turn RPC error queues a steer exactly once', async ($, on) => {
+  const h = host(on, { hold: true, steerError: 'no-active' })
+  await spawn($, 'default')
+  const stream = turn($)
+  await stream.next()
+  await $.tool.call({ tool: 'SendMessage', to: 'app-agent', message: 'Try again.', tool_use_id: 'no-active' } as never)
+  expect((await drain(stream)).result.answer).toContain('**Follow-up:** Try again.')
+  expect(h.writes.filter(m => m.method === 'turn/start')).toHaveLength(2)
+})
+
+for (const failure of ['timeout', 'unrelated', 'partial-write'] as const) {
+  test(`an ambiguous steer ${failure} is consumed without replay`, async ($, on) => {
+    const h = host(on, { hold: true, ...(failure === 'partial-write' ? { partialWrite: 'turn/steer' } : { steerError: failure }) })
+    await spawn($, 'default')
+    const stream = turn($)
+    await stream.next()
+    const message = { tool: 'SendMessage', to: 'app-agent', message: 'Maybe delivered.', tool_use_id: 'uncertain' } as never
+    const sending = $.tool.call(message)
+    if (failure === 'timeout') {
+      await h.steering
+      await h.clock.advance(4000)
+    }
+    expect((await sending).result).toMatchObject({ success: true, message: expect.stringContaining('Delivery is uncertain') })
+    expect((await $.tool.call(message)).result).toMatchObject({ message: 'Message already delivered.' })
+    if (failure !== 'partial-write') h.finish()
+    const { result } = await drain(stream)
+    expect(h.appends.filter(a => a.message.method === 'turn/steer')).toHaveLength(1)
+    expect(h.writes.filter(m => m.method === 'turn/start')).toHaveLength(1)
+    expect(h.store.get('inbox:app-agent').pending).toEqual([])
+    expect(result.answer).not.toContain('**Follow-up:**')
+    if (failure === 'partial-write') expect(result.answer).toContain('Could not append to the Codex app-server inbox')
+  })
+}
+
+test('waiting for an inbox lock consumes the SendMessage steering deadline', async () => {
+  const id = 'budget-agent'
+  const locked = gate()
+  const entered = gate()
+  const inbox = new Map<string, unknown>()
+  let now = 1000
+  let remaining = Infinity
+  const engine = {
+    clock: { now: async () => { entered.release(); return now } },
+    store: { get: async (key: string) => inbox.get(key), set: async (key: string, value: unknown) => { inbox.set(key, value) } },
+  } as unknown as EngineInterface
+  const blocker = withInbox(id, () => locked.waiting)
+  messageWakes.set(id, { queued: () => {}, send: async (_text, _pending, ms) => { remaining = ms; return false } })
+  try {
+    const delivery = enqueue(engine, id, 'Queue me.', 'budget-delivery', {
+      budget: { ms: 10000, remainingMs: 10000 }, signal: new AbortController().signal,
+    })
+    await entered.waiting
+    now += 9500
+    locked.release()
+    expect(await delivery).toBe('queued')
+    expect(remaining).toBe(500)
+    expect(inbox.get(`inbox:${id}`)).toMatchObject({ pending: [{ text: 'Queue me.', toolId: 'budget-delivery' }] })
+  } finally {
+    locked.release()
+    await blocker
+    messageWakes.delete(id)
+  }
+})
+
+for (const partialWrite of [undefined, 'turn/start'] as const) {
+  test(partialWrite ? 'a partial large prompt ends app-server without an exec replay'
+    : 'large Codex prompts use byte-counted cat appends with a scaled timeout', async ($, on) => {
+    const h = host(on, { partialWrite })
+    const prompt = 'α'.repeat(80000)
+    await spawn($, 'default', { prompt })
+    const { result } = await drain(turn($))
+    const append = h.appends.find(a => a.message.method === 'turn/start')!
+    expect(append.message.params.input[0].text.length).toBe(prompt.length)
+    expect(append.bytes).toBeGreaterThan(160000)
+    expect(append.timeoutMs).toBeGreaterThan(2000)
+    expect(h.runs).toHaveLength(1)
+    expect(h.modes.size).toBe(0)
+    expect(result.answer).toContain(partialWrite ? 'Could not append to the Codex app-server inbox' : 'answer 1')
   })
 }
 
@@ -288,15 +441,28 @@ test('every app-server request fails closed under its original request ID', asyn
     expect(replies[i].id).toBe(`server-${i}`)
     expect(h.logs.at(-1)).toContain(`server request ${serverRequests[i]}`)
   }
-  expect(replies.slice(0, 3).map(m => m.result)).toEqual([
-    { decision: 'decline' }, { decision: 'decline' }, { permissions: {}, scope: 'turn' },
-  ])
+  expect(replies.slice(0, 2).map(m => m.result)).toEqual([{ decision: 'decline' }, { decision: 'decline' }])
+  expect(replies[2]?.result).toBeUndefined()
+  expect(replies[2]?.error).toEqual({ code: -32000, message: 'Worker bridge does not grant server requests.' })
   for (const reply of replies.slice(3, 5)) expect(reply.result.decision.denied.rejection).toContain('does not grant')
   for (const reply of replies.slice(5)) {
     expect(reply.result).toBeUndefined()
     expect(reply.error.code).toBe(-32601)
   }
 })
+
+for (const wrongPolicy of ['sandbox', 'network', 'approval'] as const) {
+  test(`a wrong app-server ${wrongPolicy} is rejected before any turn or fallback`, async ($, on) => {
+    const h = host(on, { wrongPolicy })
+    await spawn($, 'default')
+    const { result } = await drain(turn($))
+    expect(result.answer).toContain('did not apply the requested worker permissions')
+    expect(h.runs).toHaveLength(1)
+    expect(h.writes.some(m => m.method === 'turn/start')).toBe(false)
+    expect(h.store.get('agent:app-agent').thread).toBeUndefined()
+    expect(h.modes.size).toBe(0)
+  })
+}
 
 test('a queued follow-up resumes through exec when app-server has exited', async ($, on) => {
   const h = host(on, { hold: true, mismatch: true, exitOnMismatch: true })
@@ -307,6 +473,7 @@ test('a queued follow-up resumes through exec when app-server has exited', async
   const { result } = await drain(stream)
   expect(h.runs.map(r => r.argv[1])).toEqual(['-c', 'exec'])
   expect(h.runs[1]?.argv).toEqual(expect.arrayContaining(['resume', THREAD]))
+  expect(h.runs[1]?.argv).toContain('sandbox_workspace_write.network_access=false')
   expect(h.runs[1]?.input).toBe('Follow-up fixture.')
   expect(result.answer).toContain('**Follow-up:** Follow-up fixture.\n\nexec answer')
 })
@@ -323,6 +490,7 @@ for (const fail of ['spawn', 'early-exit', 'initialize', 'initialize-timeout', '
     expect(h.runs.map(r => r.argv[1])).toEqual(['-c', 'exec'])
     expect(h.runs[1]?.input).toBe('Initial fixture task.')
     expect(h.runs[1]?.argv).not.toContain('resume')
+    expect(h.runs[1]?.argv).toContain('sandbox_workspace_write.network_access=false')
     expect(result.answer).toBe('exec answer')
     expect(h.modes.size).toBe(0)
   })
@@ -339,30 +507,65 @@ for (const fail of ['late-exit', 'turn-error'] as const) {
   })
 }
 
-test('TaskStop interrupts the turn before closing the process group and removing the inbox', async ($, on) => {
-  const h = host(on, { hold: true })
+for (const mode of ['auto', 'acceptEdits'] as const) {
+  test(`app-server fallback pins exec network access in ${mode} mode`, async ($, on) => {
+    const h = host(on, { fail: 'initialize' })
+    await spawn($, mode)
+    const { result } = await drain(turn($))
+    expect(result.answer).toBe('exec answer')
+    expect(h.runs[1]?.argv).toContain(`sandbox_workspace_write.network_access=${mode === 'auto'}`)
+  })
+}
+
+test('TaskStop blocks a queued follow-up while the active turn finishes before interrupt returns', async ($, on) => {
+  const h = host(on, { hold: true, finishOnInterrupt: true })
   on('tool.call', { tool: 'TaskStop' }, () => ({ result: { stopped: true } }))
   await spawn($, 'default')
   const stream = turn($)
   expect((await stream.next()).value).toMatchObject({ text: '$ sleep 12 (running)\n' })
-  await $.tool.call({ tool: 'TaskStop', task_id: 'app-agent', tool_use_id: 'stop-app' } as never)
-  const { result } = await drain(stream)
+  h.store.set('inbox:app-agent', { pending: [{ text: 'Already queued.' }], transcript: [] })
+  const stopping = $.tool.call({ tool: 'TaskStop', task_id: 'app-agent', tool_use_id: 'stop-app' } as never)
+  const [{ result }] = await Promise.all([drain(stream), stopping])
   expect(h.writes.find(m => m.method === 'turn/interrupt').params).toEqual({ threadId: THREAD, turnId: 'turn-1' })
-  expect(h.lifecycle).toEqual(['interrupted', 'child closed', 'removed rm', 'removed rmdir'])
+  expect(h.writes.filter(m => m.method === 'turn/start')).toHaveLength(1)
+  expect(h.lifecycle).toEqual(['interrupted', 'removed inbox', 'stop recorded', 'child closed'])
+  expect(h.store.get('inbox:app-agent').pending).toEqual([{ text: 'Already queued.' }])
   expect(result.answer).toContain(`Codex stopped. Thread ${THREAD} can be resumed.`)
   expect(h.store.get('agent:app-agent').thread).toBe(THREAD)
 })
 
-test('session end interrupts a silent app-server turn and cleans up its inbox', async ($, on) => {
-  const h = host(on, { hold: true })
+test('session end interrupts, unlinks and records the stop before waiting for child exit', async ($, on) => {
+  const h = host(on, { hold: true, holdExit: true })
   on('session.end', ($, e) => ({ sessionId: e.sessionId }))
   await spawn($, 'default')
   const stream = turn($)
   await stream.next()
-  await $.session.end({ reason: 'other', sessionId: 'fixture' } as never)
+  try {
+    await $.session.end({ reason: 'other', sessionId: 'fixture' } as never)
+    expect(h.lifecycle.slice(0, 3)).toEqual(['interrupted', 'removed inbox', 'stop recorded'])
+    expect(h.modes.size).toBe(0)
+  } finally {
+    h.releaseExit()
+  }
   const { result } = await drain(stream)
-  expect(h.lifecycle).toEqual(['interrupted', 'child closed', 'removed rm', 'removed rmdir'])
+  expect(h.lifecycle).toEqual(['interrupted', 'removed inbox', 'stop recorded', 'child closed'])
   expect(result.answer).toContain('Codex stopped.')
+})
+
+test('TaskStop interrupts after an in-flight steer and closes without starting another turn', async ($, on) => {
+  const h = host(on, { hold: true, steerError: 'timeout' })
+  on('tool.call', { tool: 'TaskStop' }, () => ({ result: { stopped: true } }))
+  await spawn($, 'default')
+  const stream = turn($)
+  await stream.next()
+  const sending = $.tool.call({ tool: 'SendMessage', to: 'app-agent', message: 'In flight.', tool_use_id: 'in-flight' } as never)
+  await h.steering
+  await $.tool.call({ tool: 'TaskStop', task_id: 'app-agent', tool_use_id: 'stop' } as never)
+  expect((await sending).result).toMatchObject({ message: expect.stringContaining('Delivery is uncertain') })
+  expect((await drain(stream)).result.answer).toContain('Codex stopped.')
+  expect(h.writes.filter(m => m.method?.startsWith('turn/')).map(m => m.method))
+    .toEqual(['turn/start', 'turn/steer', 'turn/interrupt'])
+  expect(h.lifecycle).toEqual(['interrupted', 'removed inbox', 'stop recorded', 'child closed'])
 })
 
 test('resumed app-server threads retain their policy and exclude previous turns from usage', async ($, on) => {
@@ -410,9 +613,19 @@ test('clean bridge worktrees are removed after the server closes and recreated f
     ['add', '--detach', path, 'base-1'], ['remove', path],
   ])
   expect(h.lifecycle).toEqual([
-    'child closed', 'removed rm', 'removed rmdir', 'removed worktree',
-    'child closed', 'removed rm', 'removed rmdir', 'removed worktree',
+    'removed inbox', 'child closed', 'removed worktree',
+    'removed inbox', 'child closed', 'removed worktree',
   ])
+})
+
+test('a worktree containing only ignored output is kept', async ($, on) => {
+  const h = host(on)
+  h.setDirty('!! ignored-output/')
+  await spawn($, 'default', { workflow: WORKFLOW, isolation: 'worktree' })
+  const { result } = await drain(turn($))
+  expect(h.git.find(cmd => cmd.includes('status'))).toContain('--ignored')
+  expect(h.git.some(cmd => cmd.includes('remove'))).toBe(false)
+  expect(result.answer).toContain('Worktree kept with changes')
 })
 
 test('app-server uses an engine Workflow checkout as exposed', async ($, on) => {
@@ -429,8 +642,97 @@ test('explicit codexBackend exec opt-out skips all app-server setup', { options:
   await spawn($, 'default')
   expect((await drain(turn($))).result.answer).toBe('exec answer')
   expect(h.runs[0]?.argv).toContain('sandbox_mode="workspace-write"')
+  expect(h.runs[0]?.argv).toContain('sandbox_workspace_write.network_access=false')
   expect(h.writes).toEqual([])
 })
+
+test('unknown codexBackend values use exec and are logged', { options: { codexBackend: 'typo' } }, async ($, on) => {
+  const h = host(on)
+  await spawn($, 'default')
+  expect((await drain(turn($))).result.answer).toBe('exec answer')
+  expect(h.writes).toEqual([])
+  expect(h.logs.at(-1)).toContain('unknown codexBackend "typo"; using codex exec')
+})
+
+test('log setup prunes both inbox directory types older than seven days', async ($, on) => {
+  const h = host(on)
+  await spawn($, 'default')
+  await drain(turn($))
+  expect(h.logCommands[0]).toContain('-maxdepth 1 -type d')
+  expect(h.logCommands[0]).toContain('-name "codex-app-server.*" -o -name "agy.*"')
+  expect(h.logCommands[0]).toContain('-mtime +6 -exec rm -rf -- {} +')
+})
+
+test('the app-server connection independently refuses read-only modes', () => {
+  const engine = {} as EngineInterface
+  for (const mode of ['plan', 'dontAsk', 'unknown', undefined]) {
+    expect(() => connectCodexAppServer(engine, {
+      agentId: 'read-only-fixture', bin: 'codex', mode, signal: new AbortController().signal, onThread: async () => {},
+    })).toThrow('requires a writable worker permission mode')
+  }
+})
+
+for (const phase of ['open', 'configure'] as const) {
+  test(`abort during app-server ${phase} cleans up the inbox and prevents turn/start`, async () => {
+    const controller = new AbortController()
+    const reached = gate()
+    const create = gate()
+    const methods: string[] = []
+    const lifecycle: string[] = []
+    const directory = `${ROOT}/codex-app-server.fixture`
+    const output: string[] = []
+    let wake: (() => void) | undefined
+    let terminated = false
+    const engine = {
+      clock: { now: async () => 0, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+      fs: { write: async () => {} },
+      process: {
+        async run(argv: string[], init?: { stdin: string }) {
+          if (argv[3] === 'worker-bridge-app-server-inbox') {
+            if (phase === 'open') { reached.release(); await create.waiting }
+            return { exitCode: 0, stdout: directory + '\n', stderr: '' }
+          }
+          if (init?.stdin) {
+            const message = JSON.parse(init.stdin)
+            methods.push(message.method)
+            if (message.method === 'initialize') output.push(JSON.stringify({ id: message.id, result: {} }) + '\n')
+            if (message.method === 'thread/start') reached.release()
+            wake?.()
+          }
+          if (argv[0] === 'rm' || argv[0] === 'rmdir') lifecycle.push(argv.at(-1)!)
+          return { exitCode: 0, stdout: '', stderr: '' }
+        },
+        spawn() {
+          lifecycle.push('spawned')
+          return {
+            async next() {
+              while (!output.length && !terminated) await new Promise<void>(resolve => { wake = resolve })
+              return output.length ? { done: false, value: { stream: 'stdout', text: output.shift() } }
+                : { done: true, value: { code: null, signal: 'SIGTERM' } }
+            },
+            async return() { terminated = true; wake?.(); return { done: true } },
+          }
+        },
+      },
+    } as unknown as EngineInterface
+    const connection = connectCodexAppServer(engine, {
+      agentId: `aborted-${phase}`, bin: 'codex', mode: 'default', log: `${ROOT}/fixture.log`,
+      signal: controller.signal, onThread: async () => { throw new Error('unexpected thread') },
+    })
+    const stream = connection.turn('Fixture.', 'abort test')
+    const pending = stream.next()
+    await reached.waiting
+    controller.abort()
+    create.release()
+    const result = await pending
+    await connection.close()
+    expect(result.done).toBe(true)
+    expect(result.value).toMatchObject({ stopped: true })
+    expect(methods).toEqual(phase === 'open' ? [] : ['initialize', 'initialized', 'thread/start'])
+    expect(lifecycle).toEqual(phase === 'open' ? [`${directory}/inbox`, directory] : ['spawned', directory])
+    expect(terminated).toBe(phase === 'configure')
+  })
+}
 
 for (const mode of ['plan', 'dontAsk', 'unknown', undefined]) {
   test(`auto preserves hardened exec in ${mode ?? 'unset'} mode even with a legacy bypass override`, async ($, on) => {

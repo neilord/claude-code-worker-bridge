@@ -377,9 +377,10 @@ test('Codex uses the workspace sandbox by default and reserves full access for e
   expect(runs.filter(r => r.argv.includes('approval_policy="never"'))).toHaveLength(7)
   for (const run of runs.slice(4))
     expect(run.argv).toEqual(expect.arrayContaining(['--ignore-user-config', '--ignore-rules', 'mcp_servers={}', 'apps', 'hooks']))
-  expect(runs.filter(r => r.argv.includes('sandbox_workspace_write.network_access=true'))).toEqual([runs[0]])
-  // Writable non-auto modes turn network off explicitly, so ~/.codex/config.toml cannot widen them.
-  expect(runs.filter(r => r.argv.includes('sandbox_workspace_write.network_access=false'))).toEqual([runs[2], runs[3]])
+  expect(runs.map(r => r.argv.filter(arg => arg.startsWith('sandbox_workspace_write.network_access=')))).toEqual([
+    ['sandbox_workspace_write.network_access=true'], [], ['sandbox_workspace_write.network_access=false'],
+    ['sandbox_workspace_write.network_access=false'], [], [], [], [],
+  ])
 })
 
 test('with the hand-back request hidden from every message, the tool or a re-ask still routes the report through SubagentHandback', async ($, on) => {
@@ -512,7 +513,7 @@ const GUIDE_HEADING = 'Launch an agent.\n\n## Choosing a worker\n\n'
 const SOL_GUIDANCE = '- `codex:sol` — Default for implementation, debugging, tests, refactors, scripts, research, and code review. Codex budget, low–max effort (low for chores, high/xhigh for hard problems).'
 const NEON_GUIDANCE = '- `agy:neon` — Top Gemini model for an independent view, especially reviewing Codex or Claude work. Use when Codex is rate-limited. Antigravity budget, low–xhigh effort.'
 const OPUS_GUIDANCE = '- `agy:opus` — Claude Opus for architecture, subtle bugs, and critical review when Claude usage is tight. Antigravity budget, low–high effort.'
-const GUIDE_RULES = '\n\nVerify with a different model family than the builder. Workers process follow-ups between runs.'
+const GUIDE_RULES = '\n\nVerify with a different model family than the builder. Use SendMessage for follow-ups.'
 
 function guideHost(on: On, read: (path: string) => string | undefined = () => undefined, decorate = (description: string) => description) {
   on('tool.describe', ($, e) => ({ description: decorate(e.description), isDeferred: true }))

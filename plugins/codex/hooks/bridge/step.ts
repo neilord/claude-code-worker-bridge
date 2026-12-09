@@ -9,7 +9,7 @@ import { AGY_READ_ONLY_ERROR, permissionArgs, readOnly } from './permissions'
 import { createLog, runCodex } from './process'
 import { JSON_ENVELOPE, omitOptionalNulls, SCHEMA_PREFIX, schemaObject, workerSchema, workflowPrompt } from './schema'
 import { closing, drainInbox, lookup, remember, spawning, type CodexAgent } from './state'
-import { jsonObject, short } from './text'
+import { followUpAnswer, jsonObject, short } from './text'
 import { createManualWorktree, observeEngineWorktree, restoreWorktree, settleWorktree, worktreeFailure, worktreeOf } from './worktree'
 
 async function* endStep(e: TurnStepInput, answer: string, usage: TurnUsage | null = null, index = 1): AsyncGenerator<TurnStepChunk, TurnStepResult> {
@@ -24,7 +24,7 @@ export function registerStep(
   enabled: Map<string, string>,
   discovered: Map<string, string>,
   knownFamily: (id: string) => string | undefined,
-  autoCodexBackend: boolean,
+  codexBackend: unknown,
 ) {
   on('turn.step', async function* ($, e, next) {
     if (!e.agentId) return yield* next(e)
@@ -37,6 +37,7 @@ export function registerStep(
     discovered.delete(id)
     if (agent.spawnError) return yield* endStep(e, agent.spawnError)
     if (selected === 'agy' && readOnly(agent.permissionMode)) return yield* endStep(e, AGY_READ_ONLY_ERROR)
+    closing.delete(id)
     if ((agent.workflow || agent.agentToolWorktree) && agent.cwd && !agent.engineWorktree && e.index === 0) {
       await observeEngineWorktree($, id, agent)
       if (agent.agentToolWorktree && !agent.engineWorktree)
@@ -44,7 +45,6 @@ export function registerStep(
     }
     const bridgeWorktree = agent.worktree && !agent.engineWorktree
 
-    closing.delete(id)
     const initialPrompt = agent.thread || agent.answer ? undefined : agent.initialPrompt
     const { text, structuredNudge, signals, transcriptHidden } = await newInput($, id, e.turnId, initialPrompt, agent.workflow)
     let input = text
@@ -125,7 +125,7 @@ export function registerStep(
       const mode = forceBypass && !readOnly(agent.permissionMode) ? 'bypassPermissions' : agent.permissionMode
       const policy = await permissionArgs($, backendOf(agent), mode)
       const tmp = ((await $.env.get('TMPDIR')) ?? '/tmp').replace(/\/?$/, '/')
-      let useAppServer = autoCodexBackend && !readOnly(mode)
+      let useAppServer = !isAgy && codexBackend === 'auto' && !readOnly(mode)
       const manualWorktree = isAgy || readOnly(mode) || useAppServer
       const transport = transports[backendOf(agent)]
       let connection: WorkerConnection | undefined
@@ -149,6 +149,10 @@ export function registerStep(
           if (failure) return failure
         }
         const cwd = agent.engineWorktree ?? agent.worktreePath ?? agent.cwd
+        if (closing.has(id) || next.signal.aborted) return {
+          answer: '', usage: { input: 0, cached: 0, output: 0 }, stopped: true,
+          failure: `${label(agent)} stopped. Thread ${agent.thread ?? '(not started)'} can be resumed.`,
+        }
         if (useAppServer) {
           const previousThread = agent.thread
           const previousPrompt = agent.initialPrompt
@@ -170,6 +174,8 @@ export function registerStep(
           note += `; app-server fallback: ${run.fallback}`
         }
         const log = await createLog($, selected, id)
+        if (!isAgy && codexBackend !== undefined && codexBackend !== 'auto' && codexBackend !== 'exec')
+          note += `; unknown codexBackend ${short(JSON.stringify(codexBackend), 200)}; using codex exec`
         let schemaPath: string | undefined
         try {
           const args = [...policy]
@@ -183,7 +189,9 @@ export function registerStep(
           const { argv, input: stdin } = transport.command({
             bin, model, effort, args, thread: agent.thread, managedWorktree: !!bridgeWorktree && !agent.worktreePath, prompt,
           })
-          return yield* runCodex($, argv, stdin, cwd, next.signal, log, note, onThread, id, backendOf(agent))
+          // agy applies --json-schema only to the final result of a process.
+          // Keep one user line per invocation so each schema turn is validated.
+          return yield* runCodex($, argv, stdin, cwd, next.signal, log, note, onThread, id, backendOf(agent), isAgy && !schema)
         } catch (error) {
           if (!schema) throw error
           return {
@@ -201,7 +209,9 @@ export function registerStep(
             yield { kind: 'thinking' as const, index: 0, text: step.value }
             step = await stream.next()
           }
-          usage.input_tokens += step.value.usage.input - step.value.usage.cached
+          const uncached = step.value.usage.input - step.value.usage.cached
+          // agy's reported cumulative cache reads can exceed its input count.
+          usage.input_tokens += isAgy ? Math.max(0, uncached) : uncached
           usage.output_tokens += step.value.usage.output
           usage.cache_read_input_tokens += step.value.usage.cached
           return step.value
@@ -214,13 +224,13 @@ export function registerStep(
       try {
         run = yield* relay(runOnce(input || 'Continue.', `mod ${VERSION}; step ${e.index}; handback: ${signals.join(', ') || 'none'}; spawn model: ${agent.spawnModel ?? 'unknown'}; step model: ${e.model}`))
         answer = run.failure || run.answer
-        while (!run.stopped && !run.failure && !next.signal.aborted) {
+        while (!run.stopped && !run.failure && !next.signal.aborted && !closing.has(id)) {
           const follow = await drainInbox($, id)
           if (!follow.length) break
           const prompt = follow.join('\n\n')
           yield { kind: 'thinking', index: 0, text: `Sending ${follow.length} follow-up message(s) to ${label(agent)}…\n` }
           run = yield* relay(runOnce(prompt, `mod ${VERSION}; step ${e.index}; follow-up of ${follow.length} message(s)`))
-          answer += `\n\n---\n\n**Follow-up:** ${short(prompt, 300)}\n\n${run.failure || run.answer}`
+          answer += followUpAnswer(prompt, run.failure || run.answer)
         }
       } finally {
         closing.add(id)

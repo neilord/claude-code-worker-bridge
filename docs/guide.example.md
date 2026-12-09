@@ -31,5 +31,5 @@ Set `model` on native Claude workers when the alias is available to the
 session. An unset value inherits the coordinator's model. The `codex:*` and
 `agy:*` worker types resolve their own model and use `effort`.
 
-Verify with a different model family than the builder. Codex and Antigravity
-workers process follow-ups between runs.
+Verify with a different model family than the builder. Use SendMessage for
+follow-ups.

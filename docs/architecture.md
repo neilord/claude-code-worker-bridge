@@ -45,7 +45,8 @@ caches the resulting tool description for the session.
    plugin store as soon as they are known, so a stopped run can be resumed.
 5. **Follow-ups.** `SendMessage` resolves worker IDs and names. The inbox assigns
    identity by tool call or inbound delivery occurrence. Captured deliveries
-   steer the active turn where supported or go to the bridge inbox.
+   steer a Codex app-server turn, queue another Antigravity turn in the same
+   process, or wait in the bridge inbox for the current run to finish.
    Transcript-only deliveries are tracked by position,
    so independently sent messages with identical text remain distinct. After a
    successful run, the bridge drains the inbox and resumes the same conversation
@@ -56,8 +57,10 @@ caches the resulting tool description for the session.
 6. **Stop.** `TaskStop`, an abort or session end closes the native process
    stream and records a stop marker. The app server also receives a best-effort
    turn interrupt. Isolated checkouts survive interruption.
-7. **Report.** Usage is summed over all runs. The bridge cleans up an unchanged
-   worktree it created. It keeps changed worktrees and reports their paths.
+7. **Report.** Usage is summed across runs. Antigravity reports cumulative
+   usage within a process, so the bridge uses that process's last result.
+   The bridge cleans up an unchanged worktree it created. It keeps worktrees
+   with changes, including ignored files, and reports their paths.
    Antigravity, read-only Codex and Codex app-server use detached worktrees under
    the repository's `.claude/worktrees/` with a local Git exclude entry. Writable
    Codex configured to use exec uses Codex-managed worktrees.
@@ -82,18 +85,44 @@ in cumulative token usage to account for each turn. Schema Workflows send
 `outputSchema` with `turn/start`. The transport declines approval requests and
 returns an error for any other server request.
 
-Claude Code closes the spawned child's stdin after the initial input. A private
-file feeds the app server through `tail -f`, and the bridge serializes appends to
-that file. The reader stays active while the engine consumes progress so it can
-resolve concurrent `turn/steer` requests. The inbox lock serializes steering,
-tool ID deduplication and the final inbox check. If steering fails, the bridge
-queues the message and starts a follow-up turn on the same connection when
-possible. Only drained follow-ups get a **Follow-up:** section.
+The reader stays active while the engine consumes progress so it can resolve
+`turn/steer` requests. The inbox lock serializes steering, tool ID deduplication
+and the final inbox check. Time spent waiting for that lock reduces the steer
+deadline. A definite turn-mismatch or no-active-turn rejection queues a
+follow-up. An ambiguous response surfaces a delivery warning. Accepted steers
+carry a client message ID. The bridge queues a follow-up if the turn completes
+without a `userMessage` echo for that ID. Drained follow-ups get a
+**Follow-up:** section.
 
-Initialization failures, unsupported methods and process exits before a turn
-starts can fall back to exec. A failure after start ends the run so the prompt
-cannot be replayed. On shutdown the bridge closes the process group and
-removes the private input file and its directory.
+Initialization failures, unsupported methods and process exits before a
+`turn/start` request can fall back to exec. The bridge ends the run after an
+ambiguous start or a mismatch in the server's returned permissions.
+
+TaskStop closes worker delivery before requesting a turn interrupt. On
+session end, app-server cleanup attempts a bounded interrupt, rejects
+outstanding RPCs, removes the inbox and records the stop before signaling the
+process group. The session can exit while that process group is shutting down.
+
+## Private stdin transport
+
+Claude Code closes the spawned child's stdin after the initial input. Codex
+app-server and unstructured Antigravity runs use `tail -n +1 -f` to feed
+serialized NDJSON appends from a mode `0600` file in a mode `0700` directory.
+The append timeout scales with the byte count. A failed or incomplete append
+ends the connection so later writes cannot extend a partial line. The bridge
+closes the process group and removes the file and directory on shutdown.
+
+Antigravity runs one turn for each user line. Once every sent line has a
+result, the bridge checks the inbox under the delivery lock and appends any
+pending messages. An empty inbox closes delivery and the process group as a
+normal completion. Each follow-up result gets a section in the answer. With
+`--json-schema`, the schema applies to the invocation's final result, so
+follow-ups use separate invocations.
+
+The Antigravity sandbox is rooted at the worker's checkout. A linked Git
+worktree keeps its admin data in the main repository, so a denied Git command
+can surface this layout in the failure diagnostic. The bridge grants no
+additional workspace paths for Git.
 
 ## Stop review gate
 
@@ -118,6 +147,7 @@ The version is defined in `src/families.ts`.
 The bridge keeps a bounded, periodically flushed log in `worker-bridge-logs/`
 under the Claude configuration directory. It creates the directory with mode
 `0700` and each log with mode `0600`, and prunes logs older than seven days.
+It also prunes stale input directories on that schedule.
 
 ## Glossary
 

@@ -218,9 +218,14 @@ The legacy `CLAUDE_WORKER_BYPASS_PERMISSIONS=1` override applies to writable mod
 
 With the default `codexBackend: "auto"`, writable Codex runs use app-server,
 which lets `SendMessage` steer an active turn. If the app server is unavailable
-before the turn starts, the bridge falls back to `codex exec`. Set
-`codexBackend: "exec"` to use exec for every Codex run. Read-only workers always
-use exec. In exec, messages received mid-run are sent after the current run.
+before the bridge submits the turn, the bridge falls back to `codex exec`.
+Set `codexBackend: "exec"` to use exec for every Codex run. Read-only workers
+always use exec. In exec, messages received mid-run are sent after the current run.
+
+For Antigravity, `SendMessage` queues another turn in the same session. The
+current turn finishes before the follow-up runs, and each follow-up gets its
+own section in the answer. Structured-output runs resume in a separate
+invocation for each follow-up.
 
 Antigravity workers always disable slash-command and skill expansion. The three
 sandboxed mappings use `--mode accept-edits --sandbox` with the session policy

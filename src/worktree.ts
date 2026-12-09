@@ -4,6 +4,17 @@ import { backendOf, label, type Backend } from './families'
 import { remember, type CodexAgent } from './state'
 import { short } from './text'
 
+export async function externalGitMetadata($: EngineInterface, cwd?: string): Promise<boolean> {
+  const result = await $.process.run(
+    ['git', 'rev-parse', '--show-toplevel', '--path-format=absolute', '--git-dir', '--git-common-dir'],
+    { cwd, timeoutMs: 2000 },
+  ).catch(() => undefined)
+  if (result?.exitCode !== 0 || result.isStdoutTruncated) return false
+  const [root, admin, common] = result.stdout.trimEnd().split('\n')
+  return !!(root && admin && common && admin !== common &&
+    [admin, common].some(path => !path.startsWith(root + '/')))
+}
+
 export function worktreeFailure(backend: string, diagnostic: string): Run {
   return {
     answer: '',
@@ -39,8 +50,8 @@ export async function worktreeOf(
 export async function settleWorktree($: EngineInterface, agent: CodexAgent): Promise<string> {
   const { worktreePath: path, repo, base } = agent
   if (!path || !repo) return ''
-  const status = await $.process.run(['git', '-C', path, 'status', '--porcelain'])
-  if (status.exitCode !== 0) return ''
+  const status = await $.process.run(['git', '-C', path, 'status', '--porcelain', '--ignored'])
+  if (status.exitCode !== 0 || status.isStdoutTruncated) return `\n\nWorktree kept: ${path}`
   const head = (await $.process.run(['git', '-C', path, 'rev-parse', 'HEAD'])).stdout.trim()
   if (!status.stdout.trim() && head === base) {
     const removed = await $.process.run(['git', '-C', repo, 'worktree', 'remove', path])

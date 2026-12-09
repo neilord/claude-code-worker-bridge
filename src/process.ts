@@ -1,9 +1,12 @@
 import type { EngineInterface } from 'claude-code'
+import { AGY_EXIT, AGY_QUEUED, agyInboxCommand, agyUserLine } from './backends/agy-stream'
 import { transports } from './backends/index'
+import { createTailInbox } from './backends/tail-inbox'
 import type { Run, StreamContext } from './backends/types'
 import type { Backend } from './families'
-import { messageWakes } from './state'
-import { short } from './text'
+import { flushInbox, messageWakes } from './state'
+import { followUpAnswer, short } from './text'
+import { externalGitMetadata } from './worktree'
 
 const activeRuns = new Set<() => Promise<void>>()
 
@@ -29,6 +32,7 @@ export async function createLog($: EngineInterface, backend: Backend, agentId: s
       'set -eu', 'umask 077',
       'test ! -L "$1"', 'mkdir -p "$1"', 'chmod 700 "$1"',
       'find "$1" -maxdepth 1 -type f \\( -name "codex-bridge-*.log" -o -name "agy-bridge-*.log" \\) -mtime +6 -delete',
+      'find "$1" -maxdepth 1 -type d \\( -name "codex-app-server.*" -o -name "agy.*" \\) -mtime +6 -exec rm -rf -- {} +',
       'path=$(mktemp "$1/$2.XXXXXXXX")', 'mv "$path" "$path.log"', 'printf "%s\\n" "$path.log"',
     ].join('\n'), 'worker-bridge-log', dir, prefix])
     const path = result.stdout.trim()
@@ -70,6 +74,7 @@ export async function* runCodex(
   onThread: (thread: string) => Promise<void> = async () => {},
   agentId?: string,
   backend: Backend = 'codex',
+  queueAgyTurns = false,
 ): AsyncGenerator<string, Run> {
   const stopped = new AbortController()
   signal = AbortSignal.any([signal, stopped.signal])
@@ -80,38 +85,92 @@ export async function* runCodex(
   let endedBySignal = false
   let finished = false
   let messageReceived = false
+  let agyQueued = false
   let heartbeat = false
   let wake: (() => void) | undefined
   const notify = () => wake?.()
   const messageWake = () => { messageReceived = true; notify() }
-  const child = $.process.spawn({ argv, input, ...(cwd ? { cwd } : {}) })
+  let inbox: Awaited<ReturnType<typeof createTailInbox>> | undefined
+  let opening: Promise<void> | undefined
+  let child = queueAgyTurns ? undefined : $.process.spawn({ argv, input, ...(cwd ? { cwd } : {}) })
+  const followUps: string[] = []
+  const answers: string[] = []
+  let appendError: unknown
+  let agyExited = false
+  let completed = false
+  const append = async (text: string, deadlineMs?: number) => {
+    signal.throwIfAborted()
+    followUps.push(text)
+    await inbox!.append(agyUserLine(text), deadlineMs)
+    agyQueued = true
+    notify()
+  }
   const timer = $.clock.every(60000, () => { heartbeat = true; notify() })
-  const delivery = { queued: messageWake }
+  let closing: Promise<unknown> | undefined
+  const close = () => closing ??= (async () => {
+    if (opening) await opening.catch(() => undefined)
+    if (!finished) await child?.return(undefined as never).catch(() => undefined)
+    await inbox?.remove()
+  })()
+  const stop = async (reason: string) => {
+    stopped.abort()
+    const cleanup = close()
+    await record(`stopped (${reason})`, true)
+    if (queueAgyTurns) await cleanup
+  }
+  const delivery = {
+    queued: messageWake,
+    send: queueAgyTurns ? async (text: string, hasPending: boolean, remainingMs: number) => {
+      if (!child || hasPending || signal.aborted || agyExited || appendError || remainingMs < 1500) return false
+      try { await append(text, remainingMs - 1000) } catch (error) {
+        // The write may have reached agy. End the run rather than replay it.
+        appendError = error
+        notify()
+        return 'unconfirmed' as const
+      }
+      return true
+    } : undefined,
+    interrupt: queueAgyTurns ? () => stop('TaskStop') : undefined,
+  }
   if (agentId) messageWakes.set(agentId, delivery)
   signal.addEventListener('abort', notify, { once: true })
-  let closing: Promise<unknown> | undefined
-  const close = () => closing ??= child.return(undefined as never).catch(() => undefined)
-  const stop = async () => {
-    stopped.abort()
-    void close()
-    await record('stopped (session end)', true)
-  }
-  const untrack = trackRun(stop)
+  const untrack = trackRun(() => stop('session end'))
   let pending: Promise<void> | undefined
-  let received: Awaited<ReturnType<typeof child.next>> | undefined
+  let received: Awaited<ReturnType<NonNullable<typeof child>['next']>> | undefined
   let readError: unknown
   const read = () => {
-    pending = child.next().then(s => { received = s; notify() }, error => { readError = error; notify() })
+    pending = child!.next().then(s => { received = s; notify() }, error => { readError = error; notify() })
   }
 
   const transport = transports[backend]
   const stream: StreamContext = { run, failed: false, onThread, record }
   const event = async (line: string): Promise<string> => {
+    if (queueAgyTurns && line.startsWith(AGY_EXIT)) {
+      agyExited = true
+      exit = Number(line.slice(AGY_EXIT.length))
+      return ''
+    }
     let ev: any
     try { ev = JSON.parse(line) } catch { return '' }
-    return transport.event(ev, line, stream)
+    const progress = await transport.event(ev, line, stream)
+    if (queueAgyTurns && ev?.event === 'result' && ev.result) {
+      if (answers.length > followUps.length) throw new Error('Antigravity sent a result without a matching user line.')
+      answers.push(run.answer)
+      stream.failed ||= !run.answer
+    }
+    return progress
   }
   try {
+    if (queueAgyTurns && !signal.aborted) {
+      opening = (async () => {
+        const parent = log ? log.slice(0, log.lastIndexOf('/')) : (await $.env.get('TMPDIR'))?.replace(/\/+$/, '') || '/tmp'
+        inbox = await createTailInbox($, parent, 'agy', 'Antigravity')
+        if (signal.aborted) return
+        await inbox.append(input)
+        if (!signal.aborted) child = $.process.spawn({ argv: agyInboxCommand(inbox.path, argv), cwd })
+      })()
+      await opening
+    }
     await record(`# ${note}; backend: ${backend === 'agy' ? 'agy-stream' : 'codex exec'}\n$ ${argv.join(' ')}\ncwd: ${cwd ?? '(session directory)'}`, true)
     if (log && transport.probeVersion && !signal.aborted) {
       const result = await $.process.run([argv[0]!, '--version'], { cwd, timeoutMs: 2000 }).catch(() => undefined)
@@ -120,7 +179,13 @@ export async function* runCodex(
     }
     if (!signal.aborted) read()
     while (!signal.aborted) {
+      if (appendError) throw appendError
       if (readError) throw readError
+      if (agyQueued) {
+        agyQueued = false
+        yield AGY_QUEUED + '\n'
+        if (signal.aborted) break
+      }
       if (messageReceived) {
         messageReceived = false
         yield 'Message received; it will be sent when the current run finishes.\n'
@@ -164,7 +229,16 @@ export async function* runCodex(
           if (progress) yield progress
         }
       }
-      if (!signal.aborted) read()
+      if (agyExited) break
+      if (queueAgyTurns && agentId && answers.length === followUps.length + 1) {
+        completed = await flushInbox($, agentId, signal, () =>
+          !appendError && answers.length === followUps.length + 1, stream.failed ? undefined : append)
+        if (completed) {
+          exit = 0
+          break
+        }
+      }
+      if (!signal.aborted && !appendError) read()
     }
   } catch (error) {
     stream.failed = !signal.aborted
@@ -173,18 +247,36 @@ export async function* runCodex(
     if (agentId && messageWakes.get(agentId) === delivery) messageWakes.delete(agentId)
     timer.cancel()
     signal.removeEventListener('abort', notify)
-    run.stopped = signal.aborted || endedBySignal || !finished
+    run.stopped = signal.aborted || endedBySignal || (!queueAgyTurns && !finished)
     // Closing the native stream terminates the child. An in-flight read is
     // rejected by next.signal before return(), so it cannot deadlock.
-    if (!finished) await close()
+    if (!finished || inbox) await close()
     await pending
     untrack()
-    await record(run.stopped ? 'stopped' : `exited ${exit}`, true)
+    await record(run.stopped ? 'stopped' : completed ? 'Antigravity closed after all turn results' : `exited ${exit}`, true)
+  }
+  if (agyQueued && !run.stopped) yield AGY_QUEUED + '\n'
+  if (queueAgyTurns && !run.stopped) {
+    if (answers.length !== followUps.length + 1) {
+      stream.failed = true
+      run.failure += `\nReceived ${answers.length} of ${followUps.length + 1} Antigravity turn results.`
+    }
+    run.answer = answers.reduce((text, answer, index) =>
+      index === 0 ? answer : text + followUpAnswer(followUps[index - 1] ?? '', answer), '')
   }
   const who = backend === 'agy' ? 'Antigravity' : 'Codex'
-  if (run.stopped) run.failure = `${who} stopped. Thread ${run.thread ?? '(not started)'} can be resumed.\n${run.failure.trim()}`
-  else if (exit !== 0 || stream.failed || !run.answer)
-    run.failure = `${who} exited ${exit ?? 'on a signal'}${run.answer ? '' : ' without an answer'}.\n${run.failure.trim().slice(-2000)}`
+  const denied = stream.deniedActions?.length ? `\nDenied actions: ${short(stream.deniedActions.join(', '), 2000)}` : ''
+  if (run.stopped) run.failure = `${who} stopped. Thread ${run.thread ?? '(not started)'} can be resumed.\n${run.failure.trim()}${denied}`
+  else if (exit !== 0 || stream.failed || !run.answer) {
+    const metadata = stream.deniedGit && argv.includes('--sandbox') && await externalGitMetadata($, cwd)
+      ? '\nThis linked worktree keeps Git metadata outside the Antigravity workspace. The sandbox can block Git operations that write there. To check status without refreshing the on-disk index, use git --no-optional-locks status --short.'
+      : ''
+    const hasAnswer = queueAgyTurns ? answers.some(Boolean) : !!run.answer
+    const outcome = queueAgyTurns && !child ? 'Antigravity could not start the worker stream.'
+      : `${who} exited ${exit ?? 'on a signal'}${hasAnswer ? '' : ' without an answer'}.`
+    const summary = `${outcome}\n${run.failure.trim().slice(-2000)}${denied}${metadata}`
+    run.failure = queueAgyTurns && followUps.length && hasAnswer ? `${run.answer.trimEnd()}\n\n${summary}` : summary
+  }
   else run.failure = ''
   if (run.failure && log) run.failure += `\nBridge log: ${log}`
   return run

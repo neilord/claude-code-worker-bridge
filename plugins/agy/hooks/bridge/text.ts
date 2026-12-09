@@ -18,3 +18,6 @@ export const short = (text: unknown, limit = 400) => {
   const clean = String(text ?? '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
   return clean.length > limit ? `${clean.slice(0, limit)}…` : clean
 }
+
+export const followUpAnswer = (prompt: string, answer: string) =>
+  `\n\n---\n\n**Follow-up:** ${short(prompt, 300)}\n\n${answer}`
