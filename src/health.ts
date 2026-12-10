@@ -1,5 +1,6 @@
 import type { EngineInterface, ProcessRunInit } from 'claude-code'
-import { absolutePathCopies, agentRegistrations, binDirs, catalogModel, PATH_COPIES, VERSION, type Backend } from './families'
+import { agentRegistrations, catalogModel, cliDescription, CLI_SUPPORT, compareCliVersion, firstCliOnPath,
+  readCliVersion, requireSupportedCli, resolveCli, VERSION, type Backend } from './families'
 
 const TIMEOUT_MS = 3000
 const LEGACY_MARKETPLACE = 'codex-subagents'
@@ -7,13 +8,13 @@ const LEGACY_MARKETPLACE = 'codex-subagents'
 export type HealthReport = {
   backend: Backend
   binary?: string
-  copies: { path: string; version?: string }[]
   problems: string[]
+  notes: string[]
   logDirectory?: string
   timeoutMs: number
 }
 
-export type HealthOptions = { timeoutMs?: number }
+export type HealthOptions = { timeoutMs?: number; cliPath?: string }
 
 async function probe<T>($: EngineInterface, timeoutMs: number, run: () => Promise<T>): Promise<T | undefined> {
   let timer: ReturnType<EngineInterface['clock']['after']> | undefined
@@ -36,44 +37,49 @@ function runner($: EngineInterface, timeoutMs: number) {
 
 type Run = ReturnType<typeof runner>
 
-function installedVersion(stdout: string, stderr: string) {
-  return `${stdout}\n${stderr}`.match(/\b\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?/)?.[0]
+const checkingWarnings = new Set<string>()
+
+async function firstVersionWarning($: EngineInterface, backend: Backend, version: string) {
+  const key = `cli-version-warning:${backend}:${version}`
+  if (checkingWarnings.has(key)) return false
+  checkingWarnings.add(key)
+  try {
+    if (await $.store.get(key) === true) return false
+    await $.store.set(key, true)
+    return true
+  } finally {
+    checkingWarnings.delete(key)
+  }
 }
 
-async function checkCli($: EngineInterface, report: HealthReport, home: string | undefined, run: Run) {
-  const { backend, timeoutMs, problems } = report
-  const candidates = binDirs(home).map(dir => `${dir}/${backend}`)
-  const [pathResult, ...present] = await Promise.all([
-    run(['/bin/sh', '-c', PATH_COPIES, 'worker-bridge-path', backend]),
-    ...candidates.map(path => probe($, timeoutMs, () => $.fs.exists(path))),
-  ] as const)
-  const pathReadable = pathResult?.exitCode === 0 && !pathResult.isStdoutTruncated
-  if (!pathReadable || present.includes(undefined))
-    problems.push(`Could not inspect all ${backend} locations. Check the Claude session's PATH and filesystem access.`)
-  const onPath = pathReadable ? absolutePathCopies(pathResult.stdout) : []
-  const paths = [...new Set([...candidates.filter((_, i) => present[i]), ...onPath])]
-  const primary = paths[0]
-  if (!primary) {
-    problems.push(`${backend} was not found. Install the CLI and restart Claude Code with it on PATH.`)
+async function checkCli($: EngineInterface, report: HealthReport, cliPath: string | undefined, run: Run) {
+  const { backend, timeoutMs, problems, notes } = report
+  const { minimum, tested } = CLI_SUPPORT[backend]
+  let cli: Awaited<ReturnType<typeof resolveCli>>
+  try {
+    cli = await resolveCli($, backend, cliPath, timeoutMs)
+    report.binary = cli.path
+    notes.push(`${backend}: using ${cliDescription(cli)} (${cli.source}); supported >=${minimum}, tested <=${tested}`)
+    requireSupportedCli(backend, cli)
+  } catch (error) {
+    problems.push(error instanceof Error ? error.message : String(error))
     return
   }
-  report.copies = await Promise.all(paths.map(async path => {
-    const version = await run([path, '--version'])
-    return { path, version: version?.exitCode === 0 ? installedVersion(version.stdout, version.stderr) : undefined }
-  }))
-  const version = report.copies[0]?.version
-  const display = (path: string) => home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
-  report.binary = primary
-  for (const copy of report.copies) {
-    if (!copy.version) problems.push(`Could not read the version of ${display(copy.path)}. Run it with --version or reinstall it.`)
+  const { path: primary, version } = cli
+  if (version && compareCliVersion(version, tested) > 0) {
+    const first = await probe($, timeoutMs, () => firstVersionWarning($, backend, version))
+    const warning = `${backend} at ${primary} reports ${version}, newer than tested ${tested}. The bridge will still use it.`
+    if (first) problems.push(warning)
+    else if (first === undefined) notes.push(warning)
   }
-  const firstVersion = report.copies.find(copy => copy.path === onPath[0])?.version
-  if (version && firstVersion && firstVersion !== version) {
-    problems.push(`${backend} on PATH is ${firstVersion} but the bridge uses ${display(primary)} ${version}. Update PATH or align the installs.`)
+  const onPath = await probe($, timeoutMs, () => firstCliOnPath($, backend, timeoutMs))
+  if (onPath && onPath !== primary) {
+    const pathVersion = await probe($, timeoutMs, () => readCliVersion($, onPath, timeoutMs))
+    if (!version || !pathVersion || pathVersion !== version)
+      notes.push(`${backend}: first on PATH is ${cliDescription({ path: onPath, version: pathVersion, source: 'search' })}.`)
   }
 
   if (backend === 'agy') {
-    // resolveModel populates a shared catalog cache for real worker runs.
     const catalog = await run([primary, 'models'])
     if (catalog?.exitCode !== 0 || !catalog.stdout.split('\n').some(line => /^[\w]+(?:-[\w]+)+(?:\s|$)/.test(line.trim()))) {
       problems.push('agy models did not return a model catalog. Sign in to Antigravity and retry agy models.')
@@ -136,7 +142,7 @@ async function checkLogDirectory($: EngineInterface, directory: string, timeoutM
 export async function checkHealth($: EngineInterface, backend: Backend, options: HealthOptions = {}): Promise<HealthReport> {
   const requested = options.timeoutMs ?? TIMEOUT_MS
   const timeoutMs = Number.isFinite(requested) ? Math.max(1, Math.min(TIMEOUT_MS, Math.floor(requested))) : TIMEOUT_MS
-  const report: HealthReport = { backend, timeoutMs, copies: [], problems: [] }
+  const report: HealthReport = { backend, timeoutMs, problems: [], notes: [] }
   const run = runner($, timeoutMs)
   const [home, configured] = await Promise.all([
     probe($, timeoutMs, async () => await $.env.get('HOME') ?? ''),
@@ -149,7 +155,7 @@ export async function checkHealth($: EngineInterface, backend: Backend, options:
 
   const shadow = home && `${home}/.claude/remote/plugins/${backend}`
   const [, registry, remote, log] = await Promise.all([
-    checkCli($, report, home, run).catch(() => report.problems.push(`Could not complete ${backend} health checks. Verify the CLI can run from Claude Code.`)),
+    checkCli($, report, options.cliPath, run).catch(() => report.problems.push(`Could not complete ${backend} health checks. Verify the CLI can run from Claude Code.`)),
     config ? checkRegistry($, config, timeoutMs) : [],
     shadow ? probe($, timeoutMs, async () => await $.fs.exists(shadow) && (await $.fs.stat(shadow)).kind === 'dir') : false,
     report.logDirectory ? checkLogDirectory($, report.logDirectory, timeoutMs, run) : undefined,
@@ -164,6 +170,7 @@ export async function checkHealth($: EngineInterface, backend: Backend, options:
 const WRITE_LOG = [
   'set -eu', 'umask 077',
   'test ! -L "$1"', '/bin/mkdir -p "$1"',
+  '/usr/bin/find "$1" -maxdepth 1 -type f -name "$2.*.log" -mtime +6 -delete',
   'path=$(/usr/bin/mktemp "$1/$2.XXXXXXXX")',
   'printf "%s\\n" "$3" > "$path"',
   '/bin/mv "$path" "$path.log"',
@@ -173,18 +180,20 @@ const WRITE_LOG = [
 const reported = new WeakSet<HealthReport>()
 
 export async function reportHealth($: EngineInterface, report: HealthReport): Promise<void> {
-  if (!report.problems.length || reported.has(report)) return
+  if (reported.has(report)) return
   reported.add(report)
-  const { backend, logDirectory, timeoutMs, problems } = report
+  const { backend, logDirectory, timeoutMs, problems, notes } = report
   const lines = problems.map(problem => problem.replace(/[\r\n]+/g, ' '))
   let location = 'Could not write a bridge health log.'
   if (logDirectory) {
     const prefix = `${backend}-bridge-health`
     const result = await runner($, timeoutMs)(['/bin/sh', '-c', WRITE_LOG, 'worker-bridge-health', logDirectory, prefix,
-      [`Worker bridge ${VERSION} health check`, ...lines].join('\n')])
+      [`Worker bridge ${VERSION} health check`, ...notes, ...lines].join('\n')])
     const path = result?.stdout.trim()
     if (result?.exitCode === 0 && path?.startsWith(`${logDirectory}/${prefix}.`) && path.endsWith('.log'))
       location = `Bridge log at ${path}`
   }
-  try { $.ui.toast([...lines.slice(0, 3), location].join('\n')) } catch {}
+  if (lines.length) {
+    try { $.ui.toast([...lines.slice(0, 3), location].join('\n')) } catch {}
+  }
 }

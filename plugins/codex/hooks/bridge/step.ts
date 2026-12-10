@@ -3,7 +3,7 @@ import { connectCodexAppServer } from './backends/codex-app-server'
 import { transports } from './backends/index'
 import type { Run, WorkerConnection } from './backends/types'
 import { bridgeError, hookError } from './errors'
-import { backendOf, label, resolveModel, VERSION, workerBin, type Backend } from './families'
+import { backendOf, cliDescription, label, resolveCli, resolveModel, VERSION, type Backend } from './families'
 import { newInput } from './messages'
 import { AGY_READ_ONLY_ERROR, permissionArgs, readOnly, reviewPermissionMode } from './permissions'
 import { createLog, runCodex } from './process'
@@ -32,6 +32,7 @@ export function registerStep(
   discovered: Map<string, string>,
   knownFamily: (id: string) => string | undefined,
   codexBackend: unknown,
+  cliPath: string,
 ) {
   on('turn.step', async function* ($, e, next) {
     if (!e.agentId) return yield* next(e)
@@ -98,7 +99,6 @@ export function registerStep(
     }
     const handback = signals.length > 0
     const effort = agent.effort ?? (typeof e.effort === 'string' ? e.effort : undefined)
-    const model = await resolveModel($, agent.family, backendOf(agent), effort)
     let answer = attempted?.answer ?? agent.answer ?? ''
     let output = agent.workflow && agent.outputSchema ? agent.structuredAnswer ?? jsonObject(answer) : undefined
     if (probing) {
@@ -115,7 +115,7 @@ export function registerStep(
       input = [input || agent.retryPrompt, 'Claude Code requested a retry. Return a JSON object matching the supplied output schema.'].filter(Boolean).join('\n\n')
     }
     const usage: TurnUsage = {
-      model: model ?? 'codex',
+      model: agent.spawnModel ?? selected,
       input_tokens: 0,
       output_tokens: 0,
       cache_read_input_tokens: 0,
@@ -124,13 +124,17 @@ export function registerStep(
 
     if (!input && agent.answer) {
       const log = await createLog($, selected, e.agentId)
-      if (log) await $.fs.write(log, `mod ${VERSION}; step ${e.index}; re-asked; messageCount ${e.messageCount}\n`).catch(() => undefined)
+      if (log) await $.fs.write(log, `Worker bridge ${VERSION}; step ${e.index}; re-asked; messageCount ${e.messageCount}\n`).catch(() => undefined)
     }
 
     // Nothing new for Codex (only harness nudges): deliver the last answer again.
     if (input || (!agent.answer && !output)) {
       const isAgy = backendOf(agent) === 'agy'
-      const bin = await workerBin($, backendOf(agent))
+      const cli = await resolveCli($, selected, cliPath)
+      const bin = cli.path
+      const model = await resolveModel($, agent.family, selected, effort, cli)
+      usage.model = model ?? usage.model
+      const header = `Worker bridge ${VERSION}; ${selected}: ${cliDescription(cli)}; step ${e.index}`
       const forceBypass = await $.env.get('CLAUDE_WORKER_BYPASS_PERMISSIONS') === '1'
       const mode = agent.review ? reviewPermissionMode(selected, agent.permissionMode)
         : forceBypass && !readOnly(agent.permissionMode) ? 'bypassPermissions' : agent.permissionMode
@@ -240,7 +244,7 @@ export function registerStep(
           parsed.review && 'Return findings using the supplied JSON schema.',
           input || 'Continue.',
         ].filter(Boolean).join('\n\n')
-        run = yield* relay(runOnce(prompt, `mod ${VERSION}; step ${e.index}${reviewLog}; handback: ${signals.join(', ') || 'none'}; spawn model: ${agent.spawnModel ?? 'unknown'}; step model: ${e.model}`))
+        run = yield* relay(runOnce(prompt, `${header}${reviewLog}; handback: ${signals.join(', ') || 'none'}; spawn model: ${agent.spawnModel ?? 'unknown'}; step model: ${e.model}`))
         answer = run.failure || run.answer
         while (!run.stopped && !run.failure && !next.signal.aborted && !closing.has(id)) {
           const follow = await drainInbox($, id)
@@ -248,7 +252,7 @@ export function registerStep(
           const prompt = follow.join('\n\n')
           yield { kind: 'thinking', index: 0, text: `Sending ${follow.length} follow-up message(s) to ${label(agent)}…\n` }
           run = yield* relay(runOnce(agent.review ? `${REVIEW_EDIT_BAN}\n\n${prompt}` : prompt,
-            `mod ${VERSION}; step ${e.index}${reviewLog}; follow-up of ${follow.length} message(s)`))
+            `${header}${reviewLog}; follow-up of ${follow.length} message(s)`))
           answer += followUpAnswer(prompt, run.failure || run.answer)
         }
       } finally {

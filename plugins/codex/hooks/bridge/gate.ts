@@ -1,7 +1,7 @@
 import type { ClassicEventOf, EngineInterface, On } from 'claude-code'
 import { transports } from './backends/index'
 import type { Run, StreamContext } from './backends/types'
-import { agentRegistrations, resolveModel, VERSION, workerBin, type Backend } from './families'
+import { agentRegistrations, cliDescription, resolveCli, resolveModel, VERSION, type Backend, type Cli } from './families'
 import { permissionArgs, readOnly, reviewPermissionMode } from './permissions'
 import { createJournal, createLog } from './process'
 import { REVIEW_SCHEMA, SEVERITIES, VERDICTS, schemaObject, workerSchema } from './schema'
@@ -115,12 +115,12 @@ export async function runReviewer($: EngineInterface, argv: string[], cwd: strin
   }
 }
 
-async function reviewDiff($: EngineInterface, backend: Backend, family: string, mode: string | undefined,
+async function reviewDiff($: EngineInterface, backend: Backend, family: string, cli: Cli, mode: string | undefined,
   snapshot: NonNullable<Awaited<ReturnType<typeof gitSnapshot>>>, signal: AbortSignal) {
   const effort = 'medium'
+  const bin = cli.path
+  const model = await resolveModel($, family, backend, effort, cli)
   const args = await permissionArgs($, backend, reviewPermissionMode(backend, mode))
-  const bin = await workerBin($, backend)
-  const model = await resolveModel($, family, backend, effort, bin)
   const transport = transports[backend]
   const { outputSchema } = workerSchema(backend, REVIEW_SCHEMA)
   const tmp = (await $.env.get('TMPDIR') || '/tmp').replace(/\/?$/, '/')
@@ -196,17 +196,17 @@ function blockReason(verdict: string, findings: Finding[]) {
   ].join('\n')
 }
 
-async function gateLog($: EngineInterface, backend: Backend, family: string, session: string) {
+async function gateLog($: EngineInterface, backend: Backend, family: string, session: string, cli?: Cli) {
   const path = await createLog($, backend, `review-${session}`)
   const record = createJournal($, path)
-  await record(`Worker bridge ${VERSION} Stop review (${backend}:${family})`, true)
+  await record(`Worker bridge ${VERSION} Stop review (${backend}:${family})${cli ? `; ${cliDescription(cli)}` : ''}`, true)
   return { path, record }
 }
 
 type StopInput = ClassicEventOf['classic.Stop']
 
 async function checkStop($: EngineInterface, backend: Backend, family: string, e: StopInput,
-  signal: AbortSignal, pending: Set<string>) {
+  signal: AbortSignal, pending: Set<string>, cliPath: string) {
   const session = e.session_id
   if (pending.has(session)) return
   pending.add(session)
@@ -221,23 +221,26 @@ async function checkStop($: EngineInterface, backend: Backend, family: string, e
     const key = `review-gate:${session}:${snapshot.fingerprint}`
     if (await $.store.get(key)) return
     const mode = e.permission_mode
-    log = await gateLog($, backend, family, session)
     if (backend === 'agy' && readOnly(mode)) {
+      log = await gateLog($, backend, family, session)
       await log.record(`Skipped in read-only parent mode (${mode ?? 'unknown'}).`, true)
       return
     }
-    if (backend === 'agy' && (family === 'opus' || family === 'sonnet') && log.path) {
-      const warning = `review-gate:claude-warning:${session}`
-      if (await $.store.get(warning) !== true) {
-        await $.store.set(warning, true)
-        await log.record('Claude reviewing Claude is not an independent review.', true)
-      }
-    }
     let review: Awaited<ReturnType<typeof reviewDiff>>
     try {
-      review = await reviewDiff($, backend, family, mode, snapshot, signal)
+      const cli = await resolveCli($, backend, cliPath)
+      log = await gateLog($, backend, family, session, cli)
+      if (backend === 'agy' && (family === 'opus' || family === 'sonnet') && log.path) {
+        const warning = `review-gate:claude-warning:${session}`
+        if (await $.store.get(warning) !== true) {
+          await $.store.set(warning, true)
+          await log.record('Claude reviewing Claude is not an independent review.', true)
+        }
+      }
+      review = await reviewDiff($, backend, family, cli, mode, snapshot, signal)
     } catch (error) {
       if (signal.aborted) return
+      log ??= await gateLog($, backend, family, session)
       await $.store.set(key, 'failed')
       await $.store.set(streak, failures + 1)
       const backoff = failures === 1
@@ -264,13 +267,13 @@ async function checkStop($: EngineInterface, backend: Backend, family: string, e
   }
 }
 
-export function registerGate(on: On, backend: Backend, family: unknown, enabled: readonly string[]) {
+export function registerGate(on: On, backend: Backend, family: unknown, enabled: readonly string[], cliPath: string) {
   if (typeof family !== 'string' || !enabled.includes(family)) return
   const pending = new Set<string>()
   on('classic.Stop', async ($, e, next) => {
     const result = await next(e)
     if (e.agent_id || e.stop_hook_active || e.background_tasks?.length || result.block || result.preventContinuation || next.signal.aborted) return result
-    const block = await checkStop($, backend, family, e, next.signal, pending)
+    const block = await checkStop($, backend, family, e, next.signal, pending, cliPath)
     return block ? { ...result, block } : result
   }).catch(($, e, next) => next(e))
 }

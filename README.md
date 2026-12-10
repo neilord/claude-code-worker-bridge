@@ -31,10 +31,23 @@ The official Codex plugin and Worker Bridge share the `codex:` namespace.
 Use `codex@worker-bridge` in plugin management commands so Claude Code can
 identify this installation.
 
-## Install
+## Requirements
 
 Requires Claude Code 2.1.336 or newer. Each worker plugin also needs its
 signed-in CLI. Git is required for worktree isolation.
+
+| CLI | Minimum | Tested through |
+| --- | --- | --- |
+| Codex | 0.154.0 | 0.172.0 |
+| Antigravity (`agy`) | 1.5.20 | 1.5.28 |
+
+The bridge refuses a CLI below its minimum. A prerelease ranks below the
+release with the same version number. A CLI above the tested version runs
+with one health warning per version. A CLI whose version cannot be read also
+runs, with a note in the health log. Set [`cliPath`](#worker-plugin-options)
+to select a particular installation.
+
+## Install
 
 - **OpenAI**: install the [Codex CLI](https://github.com/openai/codex),
   then run `codex login` and check `codex login status`.
@@ -162,6 +175,17 @@ The menu is deliberately small: no Orchestrator model and no agy modes such as
 `/swarm` or `/teamwork` ([why](docs/decisions/0002-curated-model-menu.md)).
 `agy:neon`, `agy:carbon` and `agy:hydrogen` are the Gemini route;
 `agy:sonnet` and `agy:opus` run Claude models through Antigravity.
+
+### Worker plugin options
+
+Set `cliPath` on either worker plugin to the absolute path of an executable
+file. Symlinks are supported. The blank default searches `~/.local/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, `~/.npm-global/bin`, then absolute
+directories on `PATH`. An invalid `cliPath` prevents the worker from starting.
+
+```sh
+printf '%s\n' '{"cliPath":"/opt/homebrew/bin/codex"}' | claude plugin configure codex@worker-bridge --values-stdin
+```
 
 ### Enabling opt-in workers
 
@@ -340,13 +364,10 @@ the edit ban is instructional. Review permissions carry over to follow-ups.
   your claude.ai account). The desktop app loads account plugins from folders
   under `~/.claude/remote/plugins/`, and a folder-loaded plugin replaces a
   marketplace plugin of the same name. Remove the old one from your account.
-- The bridge looks for each worker binary in `~/.local/bin`,
-  `/opt/homebrew/bin`, `/usr/local/bin`, and `~/.npm-global/bin` before
-  searching absolute directories on `PATH`. Verify the CLI is visible from the
-  environment that launches Claude Code.
 - Look for `codex-bridge-*.log` or `agy-bridge-*.log` in `worker-bridge-logs/`
-  under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. Logs can include task content and
-  tool output. The bridge prunes files older than seven days when it creates a log.
+  under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`. The health log records the
+  selected binary and version. Worker logs can include task content and tool
+  output. The bridge prunes logs older than seven days.
 - To remove everything installed through the bundle, run
   `claude plugin uninstall worker-bridge@worker-bridge`, then `claude plugin prune`
   to remove the dependencies it brought. Remove a single plugin with

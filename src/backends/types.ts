@@ -24,7 +24,6 @@ export type WorkerTransport = {
   schemaFlag: string
   command: (options: CommandOptions) => { argv: string[]; input: string }
   event: (ev: any, line: string, stream: StreamContext) => Promise<string>
-  probeVersion?: true
 }
 
 export type ConnectionOptions = Pick<CommandOptions, 'bin' | 'model' | 'effort' | 'thread'> & {

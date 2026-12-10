@@ -26,6 +26,20 @@ The outer hook renders one guide from the active plugins' contributions and
 checks for a Markdown override before returning the description. Claude Code
 caches the resulting tool description for the session.
 
+## CLI lookup and version policy
+
+Model discovery, worker turns, Stop reviews, and startup health use the same
+resolver. It checks the plugin's explicit `cliPath` first, then the usual
+installation directories, then absolute `PATH` entries. An explicit path must
+pass the executable file check before the bridge uses it. The resolver runs
+`--version` and shares the result by path within the session. A new session
+probes again so it can observe an in-place CLI update.
+
+The health log records the chosen path, version, lookup source, and support
+bounds. A different first `PATH` version is a log note. The plugin store keeps
+the warning marker for each backend and version above the tested bound.
+See [ADR 0008](decisions/0008-cli-version-policy.md) for the choice of minimums.
+
 ## Lifecycle of a worker run
 
 1. **Spawn.** The hook observes enabled workers' `Agent` inputs and forwards
@@ -161,7 +175,8 @@ when two consecutive failures disable the gate for the session.
 ## State and logs
 
 Persistent state lives in the plugin store (thread, directory, worktree and inbox).
-Summary logs begin with the bridge `VERSION` and can contain task content.
+Worker and Stop review logs begin with the bridge `VERSION` and the CLI path
+and version used for the run. These logs can contain task content.
 The version is defined in `src/families.ts`.
 The bridge keeps a bounded, periodically flushed log in `worker-bridge-logs/`
 under the Claude configuration directory. It creates the directory with mode

@@ -22,7 +22,6 @@ export const agyUserLine = (text: string) =>
 
 export const agyStream: WorkerTransport = {
   schemaFlag: '--json-schema',
-  probeVersion: true,
   command({ bin, model, args, thread, prompt }) {
     const argv = [bin, '--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands',
       ...(model ? ['--model', model] : []), ...args, ...(thread ? ['--conversation', thread] : [])]

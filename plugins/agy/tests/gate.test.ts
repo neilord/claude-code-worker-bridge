@@ -1,3 +1,4 @@
+import { CLI_SUPPORT, VERSION } from '../hooks/bridge/families'
 import { expect, mock, test } from 'claude-code/testing'
 import type { ConfigRow, On, ProcessSpawnRequest } from 'claude-code'
 
@@ -10,7 +11,9 @@ function codexOption(name: string, value: string | boolean): ConfigRow {
     provider: { plugin: 'codex', tier: 'append' }, isLocked: false }
 }
 
-function host(on: On) {
+const PIN = '/fixture/reviewer/agy'
+
+function host(on: On, version = CLI_SUPPORT.agy.tested) {
   on('classic.Stop', () => ({}))
   mock.clock(on)
   mock.store(on)
@@ -34,6 +37,8 @@ function host(on: On) {
     const { argv } = e
     if (argv[1] === 'rev-parse') return result(`${STOP.cwd}\n`)
     if (argv[3] === 'worker-bridge-review-diff') return result(`${state.fingerprint}\ncomplete\ndiff --git a/example.ts b/example.ts\n+example`)
+    if (argv[3] === 'worker-bridge-cli-path' && argv[4] === PIN) return result()
+    if (argv[1] === '--version') return result(version)
     if (argv[3] === 'worker-bridge-log') return result(LOG)
     if (argv[0] === 'mktemp') return result(SCHEMA)
     if (argv[0] === 'rm') return result()
@@ -110,4 +115,21 @@ test('Opus writes one independence warning per session across distinct diffs', {
   expect(reviews).toHaveLength(2)
   expect(logs.at(-1)).not.toContain('Claude reviewing Claude')
   expect(logs.filter(log => log.includes('Claude reviewing Claude') && log.includes('Blocked.'))).toHaveLength(1)
+})
+
+test('Antigravity Stop review runs the pinned binary and logs its version', { options: { reviewGate: 'neon', cliPath: PIN } }, async ($, on) => {
+  const { reviews, writes } = host(on)
+  await $.classic.Stop(STOP)
+  expect(reviews[0]?.argv[0]).toBe(PIN)
+  expect(writes.get(LOG)).toContain(`Worker bridge ${VERSION} Stop review (agy:neon); ${PIN} ${CLI_SUPPORT.agy.tested}`)
+})
+
+test('Antigravity Stop review logs an unsupported CLI without starting it', { options: { reviewGate: 'neon', cliPath: PIN } }, async ($, on) => {
+  const { reviews, writes } = host(on, '0.0.1')
+  expect((await $.classic.Stop(STOP)).block).toBeUndefined()
+  expect(reviews).toHaveLength(0)
+  const log = writes.get(LOG)
+  expect(log).toContain(`${PIN} 0.0.1`)
+  expect(log).toContain(`Minimum required is ${CLI_SUPPORT.agy.minimum}`)
+  expect(log).toContain('agy update')
 })

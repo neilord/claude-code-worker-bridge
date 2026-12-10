@@ -2,7 +2,7 @@ import type { PluginOptions, Register, ToolCallResult } from 'claude-code'
 import { AGY_QUEUED } from './backends/agy-stream'
 import { STEER_UNCONFIRMED } from './backends/codex-app-server'
 import { bridgeError, hookError } from './errors'
-import { agentRegistrations, backendOf, resolveModel, type Backend } from './families'
+import { agentRegistrations, backendOf, resetCliCache, resolveModel, type Backend } from './families'
 import { registerGate } from './gate'
 import { GUIDE_HANDOFF, renderGuide, type GuideContribution } from './guide'
 import { AGY_READ_ONLY_ERROR, readOnly } from './permissions'
@@ -26,7 +26,8 @@ export { runCodex, stopActiveRuns } from './process'
 export function registerBridge(on: Parameters<Register>[0], selected: Backend, options: PluginOptions) {
   const registrations = agentRegistrations(selected, options)
   const enabled = new Map(registrations.map(r => [`${selected}:${r.name}`, r.name]))
-  registerGate(on, selected, options.reviewGate, registrations.map(r => r.name))
+  const cliPath = typeof options.cliPath === 'string' ? options.cliPath : ''
+  registerGate(on, selected, options.reviewGate, registrations.map(r => r.name), cliPath)
   // Keep ownership established by the engine even if loading the state fails.
   const discovered = new Map<string, string>()
   const knownFamily = (id: string) => {
@@ -108,9 +109,11 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
   }).catch(($, e, next) => next(e))
 
   on('session.start', async ($, e, next) => {
+    // Parent and workers share the cache until the next session starts.
+    resetCliCache()
     const started = await next(e)
     // Fire and forget: a slow CLI probe must never delay session start.
-    void checkHealth($, selected).then(report => reportHealth($, report)).catch(() => undefined)
+    void checkHealth($, selected, { cliPath }).then(report => reportHealth($, report)).catch(() => undefined)
     for (const r of registrations) await $.agent.register(r)
     return started
   })
@@ -152,7 +155,7 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
       // Resolve before starting the loop, then persist its settings before
       // releasing its first step. The reported model remains Codex's model.
       const asked = pending.get(e.tool_use_id)
-      const model = await resolveModel($, family, backend, asked?.effort)
+      const model = await resolveModel($, family, backend, asked?.effort, undefined, cliPath)
       const workflowSpawnCwd = workflow ? await $.session.cwd() : undefined
       const cwd = e.cwd ?? workflowSpawnCwd ?? await $.session.cwd()
       const spawned = await next(e)
@@ -184,5 +187,5 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
   }).catch(($, e, next) => !next.called && enabled.has(e.subagentType)
     ? { deny: bridgeError(selected, hookError(next.error)) } : next(e))
 
-  registerStep(on, selected, enabled, discovered, knownFamily, options.codexBackend)
+  registerStep(on, selected, enabled, discovered, knownFamily, options.codexBackend, cliPath)
 }

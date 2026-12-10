@@ -1,0 +1,36 @@
+name: CLI contract
+
+on:
+  schedule:
+    - cron: '37 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cli-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install Claude Code and the latest Codex CLI
+        run: npm install -g @anthropic-ai/claude-code@2.1.336 @openai/codex@latest
+      - name: Install the latest Antigravity CLI
+        # Google's Linux installer downloads the CLI without signing in.
+        # https://antigravity.google/download?os=linux
+        run: |
+          curl -fsSL https://antigravity.google/cli/install.sh -o "$RUNNER_TEMP/install-agy.sh"
+          bash "$RUNNER_TEMP/install-agy.sh" --dir "$RUNNER_TEMP/agy-bin"
+          echo "$RUNNER_TEMP/agy-bin" >> "$GITHUB_PATH"
+      - name: Run bridge tests
+        run: bash kit/test.sh
+      - name: Check the CLI contracts without signing in
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-cli-contract.sh

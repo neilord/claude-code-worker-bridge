@@ -1,3 +1,4 @@
+import { CLI_SUPPORT, VERSION } from '../hooks/bridge/families'
 import { expect, test, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
@@ -405,7 +406,7 @@ test('agy retains configured restrictions and journals the launched binary versi
     ask: ['command(git push)'],
     deny: ['unsandboxed(*)', 'command(sudo)'],
   })
-  expect(writes.get(log)).toContain('agy binary: /home/me/.local/bin/agy; version: 1.5.27')
+  expect(writes.get(log)).toContain(`Worker bridge ${VERSION}; agy: /home/me/.local/bin/agy 1.5.27`)
 })
 
 test('the legacy bypass applies outside plan mode', async ($, on) => {
@@ -705,3 +706,58 @@ test('Antigravity denies non-object plain Agent output schemas before launch', a
   expect(result.deny).toContain('root type "object"')
   expect(runs).toHaveLength(0)
 })
+
+const PIN = '/fixture/custom cli/agy'
+
+test('Antigravity runs cliPath even when newer than tested and records the resolved version', { options: { cliPath: PIN } }, async ($, on) => {
+  const version = '2.10.0'
+  let versionProbes = 0
+  const log = LOG
+  const { runs, writes } = host(on, [{ role: 'user', text: 'Read the fixture.' }], AGY_STREAM, {
+    onRun: argv => {
+      if (argv[3] === 'worker-bridge-cli-path') {
+        expect(argv[4]).toBe(PIN)
+        return { exitCode: 0, stdout: '', stderr: '' }
+      }
+      if (argv[1] === '--version') {
+        expect(argv[0]).toBe(PIN)
+        versionProbes++
+        return { exitCode: 0, stdout: version, stderr: '' }
+      }
+      if (argv[1] === 'models') expect(argv[0]).toBe(PIN)
+      return undefined
+    },
+  })
+  await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Read the fixture.' } as never)
+  expect((await step($, 0)).result.answer).toContain('answer 1')
+  expect(runs[0]?.argv[5]).toBe(PIN)
+  expect(versionProbes).toBe(1)
+  expect(writes.get(log)).toContain(`Worker bridge ${VERSION}; agy: ${PIN} ${version}`)
+})
+
+for (const [name, version, validationExit, expected] of [
+  ['invalid cliPath', '2.10.0', 1, 'must be an absolute path to an executable file'],
+  ['old CLI', '0.0.1', 0, 'agy update'],
+  ['unreadable version', 'unavailable', 0, undefined],
+] as const) {
+  test(`Antigravity launch checks ${name}`, { options: { cliPath: PIN } }, async ($, on) => {
+    const { runs } = host(on, [{ role: 'user', text: 'Read the fixture.' }], AGY_STREAM, {
+      onRun: argv => {
+        if (argv[3] === 'worker-bridge-cli-path') return { exitCode: validationExit, stdout: '', stderr: '' }
+        if (argv[1] === '--version') return { exitCode: 0, stdout: version, stderr: '' }
+        return undefined
+      },
+    })
+    const spawned = await $.agent.spawn({ subagentType: 'agy:neon', permissionMode: 'default', prompt: 'Read the fixture.' } as never)
+    if (expected) {
+      expect(spawned.deny).toContain(PIN)
+      expect(spawned.deny).toContain(expected)
+      if (name === 'old CLI') expect(spawned.deny).toContain(`reports ${version}. Minimum required is ${CLI_SUPPORT.agy.minimum}.`)
+      expect(runs).toHaveLength(0)
+    } else {
+      expect(spawned.deny).toBeUndefined()
+      expect((await step($, 0)).result.answer).toContain('answer 1')
+      expect(runs[0]?.argv[5]).toBe(PIN)
+    }
+  })
+}

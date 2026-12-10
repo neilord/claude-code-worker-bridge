@@ -1,3 +1,4 @@
+import { CLI_SUPPORT, VERSION } from '../hooks/bridge/families'
 import { expect, test, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { EngineInterface, Hook, Next, On, PluginOptions, ToolDescribeInput, ToolDescribeResult } from 'claude-code'
@@ -934,3 +935,61 @@ test('Codex refuses schema keywords with unsupported strict semantics before spa
   }
   expect(spawnPrompts).toEqual([])
 })
+
+const PIN = '/fixture/custom cli/codex'
+
+test('Codex runs cliPath even when newer than tested and records the resolved version', { options: { codexBackend: 'exec', cliPath: PIN } }, async ($, on) => {
+  const version = '2.10.0'
+  let versionProbes = 0
+  const { runs, writes } = host(on, [{ role: 'user', text: 'Read the fixture.' }])
+  const log = '/home/me/.claude/worker-bridge-logs/codex-bridge-agent-1.fixture.log'
+  on('process.run', ($, e, next) => {
+    const { argv } = e
+    if (argv[3] === 'worker-bridge-log') return { value: { exitCode: 0, stdout: log, stderr: '' } } as never
+    if (argv[3] === 'worker-bridge-cli-path') {
+      expect(argv[4]).toBe(PIN)
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
+    if (argv[1] === '--version') {
+      expect(argv[0]).toBe(PIN)
+      versionProbes++
+      return { value: { exitCode: 0, stdout: `codex-cli ${version}`, stderr: '' } } as never
+    }
+    if (argv[1] === 'debug') {
+      expect(argv[0]).toBe(PIN)
+      return { value: { exitCode: 0, stdout: MODELS, stderr: '' } } as never
+    }
+    return next(e)
+  })
+  await $.agent.spawn({ subagentType: 'codex:sol', permissionMode: 'default', prompt: 'Read the fixture.' } as never)
+  expect((await step($, 0)).result.answer).toContain('answer 1')
+  expect(runs[0]?.argv[0]).toBe(PIN)
+  expect(versionProbes).toBe(1)
+  expect(writes.get(log)).toContain(`Worker bridge ${VERSION}; codex: ${PIN} ${version}`)
+})
+
+for (const [name, version, validationExit, expected] of [
+  ['invalid cliPath', '2.10.0', 1, 'must be an absolute path to an executable file'],
+  ['old CLI', '0.0.1', 0, 'npm install -g @openai/codex@latest'],
+  ['unreadable version', 'unavailable', 0, undefined],
+] as const) {
+  test(`Codex launch checks ${name}`, { options: { codexBackend: 'exec', cliPath: PIN } }, async ($, on) => {
+    const { runs } = host(on, [{ role: 'user', text: 'Read the fixture.' }])
+    on('process.run', ($, e, next) => {
+      if (e.argv[3] === 'worker-bridge-cli-path') return { value: { exitCode: validationExit, stdout: '', stderr: '' } } as never
+      if (e.argv[1] === '--version') return { value: { exitCode: 0, stdout: version, stderr: '' } } as never
+      return next(e)
+    })
+    const spawned = await $.agent.spawn({ subagentType: 'codex:sol', permissionMode: 'default', prompt: 'Read the fixture.' } as never)
+    if (expected) {
+      expect(spawned.deny).toContain(PIN)
+      expect(spawned.deny).toContain(expected)
+      if (name === 'old CLI') expect(spawned.deny).toContain(`reports ${version}. Minimum required is ${CLI_SUPPORT.codex.minimum}.`)
+      expect(runs).toHaveLength(0)
+    } else {
+      expect(spawned.deny).toBeUndefined()
+      expect((await step($, 0)).result.answer).toContain('answer 1')
+      expect(runs[0]?.argv[0]).toBe(PIN)
+    }
+  })
+}

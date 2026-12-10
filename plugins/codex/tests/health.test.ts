@@ -1,11 +1,13 @@
 import type { EngineInterface, ProcessRunInit } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import { checkHealth, reportHealth } from '../hooks/bridge/health'
-import { workerBin } from '../hooks/bridge/families'
+import { CLI_SUPPORT, resetCliCache, resolveCli, VERSION } from '../hooks/bridge/families'
 
 const HOME = '/fixture/home'
 const CONFIG = '/fixture/config'
 const BIN = `${HOME}/.local/bin/codex`
+const PIN = '/fixture/pinned/codex binary'
+const { minimum, tested } = CLI_SUPPORT.codex
 const PATH_BIN = '/fixture/path/codex'
 const LOG_DIR = `${CONFIG}/worker-bridge-logs`
 const LOG = `${LOG_DIR}/codex-bridge-health.abcd1234.log`
@@ -15,6 +17,9 @@ const SHADOW = `${HOME}/.claude/remote/plugins/codex`
 const OK = { exitCode: 0, stdout: '', stderr: '' }
 
 function fixture(options: {
+  version?: string
+  pathVersion?: string
+  store?: Map<string, unknown>
   binary?: boolean
   mode?: string
   logKind?: 'file' | 'dir'
@@ -28,7 +33,10 @@ function fixture(options: {
   const logs: string[] = []
   const runs: { argv: readonly string[]; timeoutMs?: number }[] = []
   let expire = () => {}
+  resetCliCache()
+  const store = options.store ?? new Map<string, unknown>()
   const $ = {
+    store: { get: async (key: string) => store.get(key), set: async (key: string, value: unknown) => store.set(key, value) },
     env: { get: async (name: string) => ({ HOME, CLAUDE_CONFIG_DIR: CONFIG })[name] },
     clock: { after: (_: number, fire: () => void) => { expire = fire; return { cancel() {} } } },
     fs: {
@@ -43,13 +51,14 @@ function fixture(options: {
         runs.push({ argv, timeoutMs: init.timeoutMs })
         const custom = options.run?.(argv, expire)
         if (custom) return custom
+        if (argv[3] === 'worker-bridge-cli-path') return { ...OK, exitCode: argv[4] === PIN ? 0 : 1 }
         if (argv[3] === 'worker-bridge-path') return { ...OK, stdout: options.binary === false ? '' : `${PATH_BIN}\0` }
         if (argv[3] === 'worker-bridge-mode') return { ...OK, stdout: options.mode ?? '700' }
         if (argv[3] === 'worker-bridge-health') {
           logs.push(argv[6]!)
           return { ...OK, stdout: LOG }
         }
-        if (argv[1] === '--version') return options.binary === false ? { ...OK, exitCode: 127 } : { ...OK, stdout: 'codex-cli 8.2.1' }
+        if (argv[1] === '--version') return options.binary === false ? { ...OK, exitCode: 127 } : { ...OK, stdout: `codex-cli ${argv[0] === PATH_BIN ? options.pathVersion ?? tested : options.version ?? tested}` }
         if (argv[1] === 'login') return { ...OK, stderr: 'Logged in using ChatGPT' }
         if (argv[1] === 'debug') return { ...OK, stdout: '{"models":[{"slug":"gpt-12-sol","visibility":"list"}]}' }
         if (argv[1] === 'app-server') return OK
@@ -67,10 +76,10 @@ test('healthy Codex checks both copies and stays silent', async () => {
   await reportHealth($, report)
   expect(report.problems).toEqual([])
   expect(report.binary).toBe(BIN)
-  expect(report.copies).toEqual([{ path: BIN, version: '8.2.1' }, { path: PATH_BIN, version: '8.2.1' }])
+  expect(runs.filter(({ argv }) => argv[1] === '--version').map(({ argv }) => argv[0])).toEqual([BIN, PATH_BIN])
   expect(runs.every(run => run.timeoutMs === 3000)).toBe(true)
   expect(toasts).toEqual([])
-  expect(logs).toEqual([])
+  expect(logs).toEqual([`Worker bridge ${VERSION} health check\ncodex: using ${BIN} ${tested} (search); supported >=${minimum}, tested <=${tested}`])
 })
 
 test('Codex reports a missing CLI without attempting login', async () => {
@@ -88,7 +97,7 @@ test('health and worker launch skip cwd and relative PATH entries without runnin
         ? { ...OK, stdout: `./${backend}\0bin/${backend}\0${backend}\0` } : undefined,
     })
     expect((await checkHealth($, backend)).problems).toEqual([expect.stringContaining(`${backend} was not found`)])
-    await expect(workerBin($, backend)).rejects.toThrow(`${backend} was not found`)
+    await expect(resolveCli($, backend)).rejects.toThrow(`${backend} was not found`)
     expect(runs.map(({ argv }) => argv[3])).toEqual(['worker-bridge-path', 'worker-bridge-path'])
     expect(runs.every(({ argv }) => argv[0] === '/bin/sh' && argv[2]?.includes('/*)'))).toBe(true)
   }
@@ -99,7 +108,17 @@ test('Codex reports a discovered CLI whose version cannot be read', async () => 
     run: argv => argv[0] === BIN && argv[1] === '--version' ? { ...OK, stdout: 'unexpected output' } : undefined,
   })
   const report = await checkHealth($, 'codex')
-  expect(report.problems).toEqual([expect.stringContaining('Could not read the version of ~/.local/bin/codex')])
+  expect(report.problems).toEqual([])
+  expect(report.notes[0]).toContain(`${BIN} (version unavailable)`)
+})
+
+test('Codex logs a different first PATH copy without a toast', async () => {
+  const { $, toasts, logs } = fixture({ pathVersion: '0.0.1' })
+  const report = await checkHealth($, 'codex')
+  await reportHealth($, report)
+  expect(report.problems).toEqual([])
+  expect(logs[0]).toContain(`first on PATH is ${PATH_BIN} 0.0.1`)
+  expect(toasts).toEqual([])
 })
 
 test('Codex checks both login exit status and login text', async () => {
@@ -156,7 +175,7 @@ test('Codex logs every problem and shows at most three in one toast', async () =
   await Promise.all([reportHealth($, report), reportHealth($, report)])
   expect(toasts).toEqual([[...report.problems.slice(0, 3), `Bridge log at ${LOG}`].join('\n')])
   expect(logs).toHaveLength(1)
-  expect(logs[0]?.split('\n').slice(1)).toEqual(report.problems)
+  expect(logs[0]?.split('\n').slice(1)).toEqual([...report.notes, ...report.problems])
 })
 
 test('Codex bounds stalled probes and contains thrown ones', async () => {
@@ -177,4 +196,45 @@ test('Codex bounds stalled probes and contains thrown ones', async () => {
   await reportHealth($, report)
   expect(runs.every(run => run.timeoutMs === 5)).toBe(true)
   expect(toasts[0]).toContain('Could not write a bridge health log')
+})
+
+test('Codex health and resolution both prefer cliPath and reject invalid overrides', async () => {
+  const { $, runs } = fixture()
+  const report = await checkHealth($, 'codex', { cliPath: PIN })
+  expect(report.problems).toEqual([])
+  expect(report.binary).toBe(PIN)
+  expect(report.notes[0]).toContain(`${PIN} ${tested} (cliPath)`)
+  expect(await resolveCli($, 'codex', PIN)).toEqual({ path: PIN, version: tested, source: 'cliPath' })
+  expect(runs.filter(({ argv }) => argv[0] === PIN && argv[1] === '--version')).toHaveLength(1)
+  expect(runs.filter(({ argv }) => argv[1] === 'login').map(({ argv }) => argv[0])).toEqual([PIN])
+
+  for (const cliPath of ['relative/codex', '/fixture/non-executable/codex']) {
+    const invalid = fixture()
+    const report = await checkHealth(invalid.$, 'codex', { cliPath })
+    expect(report.problems).toEqual([expect.stringContaining(`cliPath "${cliPath}" must be an absolute path to an executable file`)])
+    expect(invalid.runs.some(({ argv }) => argv[1] === '--version' || argv[3] === 'worker-bridge-path')).toBe(false)
+  }
+})
+
+test('Codex health refuses a prerelease of the minimum before account probes', async () => {
+  const version = `${minimum}-rc.1`
+  const { $, runs, toasts } = fixture({ version })
+  const report = await checkHealth($, 'codex')
+  await reportHealth($, report)
+  expect(report.problems).toEqual([expect.stringContaining(`${BIN} reports ${version}. Minimum required is ${minimum}.`)])
+  expect(toasts[0]).toContain('npm install -g @openai/codex@latest')
+  expect(runs.some(({ argv }) => argv[1] === 'login')).toBe(false)
+})
+
+test('Codex rechecks a changed version across sessions and warns once per newer version', async () => {
+  const store = new Map<string, unknown>()
+  for (const [version, shouldWarn] of [[tested, false], ['2.10.0', true], ['2.10.0', false], ['2.11.0', true]] as const) {
+    const { $, toasts, runs } = fixture({ version, store })
+    const report = await checkHealth($, 'codex')
+    await reportHealth($, report)
+    expect(report.notes[0]).toContain(`${BIN} ${version}`)
+    expect(toasts).toHaveLength(shouldWarn ? 1 : 0)
+    if (shouldWarn) expect(toasts[0]).toContain(`newer than tested ${tested}`)
+    expect(runs.some(({ argv }) => argv[0] === BIN && argv[1] === 'login')).toBe(true)
+  }
 })

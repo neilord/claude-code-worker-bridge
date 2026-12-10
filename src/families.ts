@@ -60,21 +60,30 @@ export const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 
 export type Backend = 'codex' | 'agy'
 
+export const CLI_SUPPORT = {
+  // 0.154.0 added exec --worktree and has the required app-server schema and exec flags.
+  codex: { minimum: '0.154.0', tested: '0.172.0' },
+  // The exact floor for the full stream and sandbox contract is unverified. See ADR 0008.
+  agy: { minimum: '1.5.20', tested: '1.5.28' },
+}
+
 export const backendOf = (agent: { backend?: Backend }): Backend => agent.backend ?? 'codex'
 export const label = (agent: { backend?: Backend }) => (backendOf(agent) === 'agy' ? 'Antigravity' : 'Codex')
 
-// Share the in-flight request and cache a successful catalog per process.
-let agyCatalog: Promise<string[]> | undefined
-async function resolveAgyModel($: EngineInterface, family: string, effort?: string, bin?: string): Promise<string> {
+// Share the in-flight request for the selected executable, including across worker turns.
+const agyCatalogs = new Map<string, Promise<string[]>>()
+async function resolveAgyModel($: EngineInterface, family: string, bin: string, effort?: string): Promise<string> {
   const fallback = AGY_FAMILIES[family]!.fallback
-  agyCatalog ??= (bin ? Promise.resolve(bin) : workerBin($, 'agy')).then(async bin => {
-    const result = await $.process.run([bin, 'models'])
-    if (result.exitCode !== 0) return []
-    return result.stdout.split('\n').map(line => line.trim().split(/\s/)[0] ?? '').filter(Boolean)
-  }).catch(() => []).then(models => {
-    if (!models.length) agyCatalog = undefined
-    return models
-  })
+  let agyCatalog = agyCatalogs.get(bin)
+  if (!agyCatalog) {
+    agyCatalog = $.process.run([bin, 'models']).then(result => result.exitCode === 0
+      ? result.stdout.split('\n').map(line => line.trim().split(/\s/)[0] ?? '').filter(Boolean) : [])
+      .catch(() => []).then(models => {
+        if (!models.length && agyCatalogs.get(bin) === agyCatalog) agyCatalogs.delete(bin)
+        return models
+      })
+    agyCatalogs.set(bin, agyCatalog)
+  }
   const all = await agyCatalog
   let prefix = fallback
   if (AGY_FAMILIES[family]!.claude) {
@@ -109,17 +118,18 @@ export function catalogModel(catalog: Catalog, family: string): string | undefin
   return best
 }
 
-export async function resolveModel($: EngineInterface, family: string, backend: Backend = 'codex', effort?: string, bin?: string): Promise<string | undefined> {
-  if (backend === 'agy') return resolveAgyModel($, family, effort, bin)
-  const f = FAMILIES[family]
+export async function resolveModel($: EngineInterface, family: string, backend: Backend, effort?: string, selected?: Cli, cliPath?: string): Promise<string | undefined> {
+  const f = (backend === 'agy' ? AGY_FAMILIES : FAMILIES)[family]
   if (!f) return undefined
+  const cli = selected ?? await resolveCli($, backend, cliPath)
+  requireSupportedCli(backend, cli)
+  if (backend === 'agy') return resolveAgyModel($, family, cli.path, effort)
   // The cache is only refreshed once Codex runs (and Codex Desktop writes it
   // too), so the first run after a release would read a stale list: ask the
   // CLI, which refreshes it first, and fall back to the cache as it stands.
   const catalogs: (() => Promise<Catalog>)[] = [
     async () => {
-      const executable = bin ?? await workerBin($, 'codex')
-      const r = await $.process.run([executable, 'debug', 'models'])
+      const r = await $.process.run([cli.path, 'debug', 'models'])
       if (r.exitCode !== 0) throw new Error(r.stderr)
       return JSON.parse(r.stdout)
     },
@@ -135,35 +145,89 @@ export async function resolveModel($: EngineInterface, family: string, backend: 
 }
 
 // Where the bridge looks for worker CLIs before PATH, in order.
-export const binDirs = (home: string | undefined) =>
+const binDirs = (home: string | undefined) =>
   [home && `${home}/.local/bin`, '/opt/homebrew/bin', '/usr/local/bin', home && `${home}/.npm-global/bin`]
     .filter((dir): dir is string => Boolean(dir?.startsWith('/')))
 
-export const PATH_COPIES = [
+const FIRST_ON_PATH = [
   'rest=${PATH-}',
   'while :; do',
   '  dir=${rest%%:*}',
   '  case "$dir" in',
-  '    /*) path="${dir%/}/$1"; if [ -f "$path" ] && [ -x "$path" ]; then printf "%s\\000" "$path"; fi;;',
+  '    /*) path="${dir%/}/$1"; if [ -f "$path" ] && [ -x "$path" ]; then printf "%s\\000" "$path"; exit; fi;;',
   '  esac',
   '  case "$rest" in *:*) rest=${rest#*:};; *) break;; esac',
   'done',
 ].join('\n')
 
-export function absolutePathCopies(stdout: string) {
-  return stdout.split('\0').filter(path => path.startsWith('/'))
+export async function firstCliOnPath($: EngineInterface, backend: Backend, timeoutMs: number) {
+  const lookup = await $.process.run(['/bin/sh', '-c', FIRST_ON_PATH, 'worker-bridge-path', backend], { timeoutMs }).catch(() => undefined)
+  if (lookup?.exitCode === 0 && !lookup.isStdoutTruncated) return lookup.stdout.split('\0').find(path => path.startsWith('/'))
 }
 
-export async function workerBin($: EngineInterface, backend: Backend): Promise<string> {
+export type Cli = { path: string; version?: string; source: 'cliPath' | 'search' }
+
+const cliVersions = new Map<string, Promise<string | undefined>>()
+
+export function resetCliCache() {
+  cliVersions.clear()
+  agyCatalogs.clear()
+}
+
+export function parseCliVersion(output: string) {
+  // Ignore diagnostics that merely mention a version number.
+  return output.match(/^[ \t]*(?:(?:codex(?:-cli)?|agy|antigravity(?:[- ]cli)?)[ \t]+)?v?(\d+\.\d+\.\d+(?:-[\da-z-]+(?:\.[\da-z-]+)*)?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?)(?=[ \t\r]*$|[ \t]+\()/im)?.[1]
+}
+
+export async function readCliVersion($: EngineInterface, path: string, timeoutMs: number) {
+  const cached = cliVersions.get(path)
+  if (cached) return cached
+  const version = $.process.run([path, '--version'], { timeoutMs }).then(result => {
+    if (result.exitCode !== 0) return undefined
+    return parseCliVersion(`${result.stdout}\n${result.stderr}`)
+  }).catch(() => undefined)
+  cliVersions.set(path, version)
+  return version
+}
+
+export async function resolveCli($: EngineInterface, backend: Backend, cliPath = '', timeoutMs = 3000): Promise<Cli> {
+  if (cliPath !== '') {
+    const valid = cliPath.startsWith('/') && !cliPath.includes('\0') &&
+      await $.process.run(['/bin/sh', '-c', 'test -f "$1" && test -x "$1"', 'worker-bridge-cli-path', cliPath], { timeoutMs }).catch(() => undefined)
+    if (!valid || valid.exitCode !== 0) throw new Error(`${backend} cliPath ${JSON.stringify(cliPath)} must be an absolute path to an executable file. Correct or clear the cliPath option.`)
+    return { path: cliPath, version: await readCliVersion($, cliPath, timeoutMs), source: 'cliPath' }
+  }
   const home = await $.env.get('HOME')
   for (const dir of binDirs(home)) {
     const path = `${dir}/${backend}`
-    if (await $.fs.exists(path).catch(() => false)) return path
+    if (await $.fs.exists(path).catch(() => false)) return { path, version: await readCliVersion($, path, timeoutMs), source: 'search' }
   }
-  const lookup = await $.process.run(['/bin/sh', '-c', PATH_COPIES, 'worker-bridge-path', backend], { timeoutMs: 2000 }).catch(() => undefined)
-  const path = lookup?.exitCode === 0 && !lookup.isStdoutTruncated ? absolutePathCopies(lookup.stdout)[0] : undefined
+  const path = await firstCliOnPath($, backend, timeoutMs)
   if (!path) throw new Error(`${backend} was not found. Install the CLI and restart Claude Code with its absolute directory on PATH.`)
-  return path
+  return { path, version: await readCliVersion($, path, timeoutMs), source: 'search' }
+}
+
+// Both support bounds are releases. Build metadata does not affect precedence.
+export function compareCliVersion(version: string, release: string): number {
+  const [core, prerelease] = version.split('+', 1)[0]!.split('-', 2)
+  const actual = core!.split('.').map(Number)
+  const expected = release.split('.').map(Number)
+  for (let i = 0; i < 3; i++) {
+    const diff = actual[i]! - expected[i]!
+    if (diff) return diff
+  }
+  return prerelease === undefined ? 0 : -1
+}
+
+export function requireSupportedCli(backend: Backend, cli: Cli) {
+  const { minimum } = CLI_SUPPORT[backend]
+  if (!cli.version || compareCliVersion(cli.version, minimum) >= 0) return
+  const update = backend === 'codex' ? 'npm install -g @openai/codex@latest' : 'agy update'
+  throw new Error(`${backend} at ${cli.path} reports ${cli.version}. Minimum required is ${minimum}. Upgrade with \`${update}\`.`)
+}
+
+export function cliDescription(cli: Cli) {
+  return `${cli.path.replace(/[\r\n]+/g, ' ')} ${cli.version ?? '(version unavailable)'}`
 }
 
 // The engine prefixes the declared plugin name to each registered family.

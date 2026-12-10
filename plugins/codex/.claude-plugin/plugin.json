@@ -19,6 +19,12 @@
     "name": "neilord"
   },
   "userConfig": {
+    "cliPath": {
+      "type": "string",
+      "title": "Codex CLI path",
+      "description": "Absolute path to an executable Codex CLI. Leave blank to search the usual install folders and PATH.",
+      "default": ""
+    },
     "reviewGate": {
       "type": "string",
       "title": "Stop review family",

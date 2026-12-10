@@ -12,6 +12,22 @@
 A green mock run is never evidence that a live behaviour works. When reporting, list the
 checks you ran and the ones you skipped.
 
+## No-login CLI contract
+
+Run `bash scripts/check-cli-contract.sh` with both CLIs on `PATH` and Node.js
+24 available. Use `CODEX_BIN` or `AGY_BIN` to probe another executable. The
+script checks versions, help flags, and the generated Codex app-server schema
+in a temporary home with no inherited credentials. It checks Antigravity's
+headless flags and advertised stream formats without starting a conversation.
+
+The weekly [CLI contract workflow](../.github/workflows/cli-contract.yml)
+installs the latest npm Codex CLI and runs Google's documented Antigravity
+Linux installer with a temporary destination. It runs the mock tests and
+prints the observed and tested versions in the job summary. Maintainers raise
+the tested versions after exercising the new releases. These checks cover the
+CLI interface. Live proofs cover signed-in model and sandbox behavior.
+[Antigravity CLI installation](https://antigravity.google/download?os=linux)
+
 ## When a live check is required
 
 Changes to spawn flags, the permission mapping, worktree isolation, resume and follow-ups,

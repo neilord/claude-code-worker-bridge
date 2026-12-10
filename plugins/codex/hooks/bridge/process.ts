@@ -180,11 +180,6 @@ export async function* runCodex(
       await opening
     }
     await record(`# ${note}; backend: ${backend === 'agy' ? 'agy-stream' : 'codex exec'}\n$ ${argv.join(' ')}\ncwd: ${cwd ?? '(session directory)'}`, true)
-    if (log && transport.probeVersion && !signal.aborted) {
-      const result = await $.process.run([argv[0]!, '--version'], { cwd, timeoutMs: 2000 }).catch(() => undefined)
-      const version = result?.exitCode === 0 ? result.stdout.trim() : ''
-      await record(`${backend} binary: ${argv[0]}; version: ${version || 'unavailable'}`, true)
-    }
     if (!signal.aborted) read()
     while (!signal.aborted) {
       if (closeExpired) {

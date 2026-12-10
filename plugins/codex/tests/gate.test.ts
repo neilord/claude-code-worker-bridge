@@ -1,3 +1,4 @@
+import { CLI_SUPPORT, VERSION } from '../hooks/bridge/families'
 import { expect, mock, test } from 'claude-code/testing'
 import type { EngineInterface, On, ProcessSpawnRequest } from 'claude-code'
 import { runReviewer } from '../hooks/bridge/gate'
@@ -9,7 +10,9 @@ const LOG = '/fixture/home/.claude/worker-bridge-logs/codex-bridge-review-sessio
 const finding = (severity: string) => ({ severity, file: 'src/example.ts', line: 7, title: 'Lost update', body: 'The write can race.\nThe previous value is lost.' })
 const events = (answer: unknown) => JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(answer) } })
 
-function host(on: On) {
+const PIN = '/fixture/reviewer/codex'
+
+function host(on: On, version = CLI_SUPPORT.codex.tested) {
   on('classic.Stop', () => ({}))
   mock.clock(on)
   mock.store(on)
@@ -34,6 +37,8 @@ function host(on: On) {
     if (argv[1] === 'rev-parse') return state.repo ? result('/fixture/repo\n') : result('', 128)
     if (argv[3] === 'worker-bridge-review-diff')
       return result(state.diff ? `${state.fingerprint}\n${state.truncated ? 'truncated' : 'complete'}\n${state.diff}` : '')
+    if (argv[3] === 'worker-bridge-cli-path' && argv[4] === PIN) return result()
+    if (argv[1] === '--version') return result(version)
     if (argv[3] === 'worker-bridge-log') return result(LOG)
     if (argv[0] === 'mktemp') return result(SCHEMA)
     if (argv[0] === 'rm') { removed.push(argv.at(-1)!); return result() }
@@ -239,3 +244,20 @@ for (const cause of ['interruption', 'timeout'] as const) {
     expect(cancelled).toBe(true)
   })
 }
+
+test('Codex Stop review runs the pinned binary and logs its version', { options: { reviewGate: 'sol', cliPath: PIN } }, async ($, on) => {
+  const { reviews, writes } = host(on)
+  await $.classic.Stop(STOP)
+  expect(reviews[0]?.argv[0]).toBe(PIN)
+  expect(writes.get(LOG)).toContain(`Worker bridge ${VERSION} Stop review (codex:sol); ${PIN} ${CLI_SUPPORT.codex.tested}`)
+})
+
+test('Codex Stop review logs an unsupported CLI without starting it', { options: { reviewGate: 'sol', cliPath: PIN } }, async ($, on) => {
+  const { reviews, writes } = host(on, '0.0.1')
+  expect((await $.classic.Stop(STOP)).block).toBeUndefined()
+  expect(reviews).toHaveLength(0)
+  const log = writes.get(LOG)
+  expect(log).toContain(`${PIN} 0.0.1`)
+  expect(log).toContain(`Minimum required is ${CLI_SUPPORT.codex.minimum}`)
+  expect(log).toContain('npm install -g @openai/codex@latest')
+})
