@@ -216,7 +216,7 @@ export async function resolveCli($: EngineInterface, backend: Backend, cliPath?:
   }
   const home = await $.env.get('HOME')
   const path = await findCli($, backend, timeoutMs, binDirs(home).map(dir => `${dir}/${backend}`))
-  if (!path) throw new Error(`${backend} was not found. Install the CLI and restart Claude Code with its absolute directory on PATH.`)
+  if (!path) throw new CliConfigurationError(`${backend} was not found. Install the CLI and restart Claude Code with its absolute directory on PATH.`)
   return { path, version: await readCliVersion($, path, timeoutMs), source: 'search' }
 }
 

@@ -3,6 +3,8 @@ import { agentRegistrations, catalogModel, cliDescription, CLI_SUPPORT, compareC
   readCliVersion, requireSupportedCli, resolveCli, VERSION, type Backend } from './families'
 
 const TIMEOUT_MS = 3000
+// Model catalogs fetch from the network (agy models took 3.7 s live); health runs off the hook path.
+const CATALOG_FACTOR = 4
 const LEGACY_MARKETPLACE = 'codex-subagents'
 
 export type HealthReport = {
@@ -86,9 +88,12 @@ async function checkCli($: EngineInterface, report: HealthReport, cliPath: unkno
       notes.push(`${backend}: first on PATH is ${cliDescription({ path: onPath, version: pathVersion, source: 'search' })}.`)
   }
 
+  const slow = runner($, timeoutMs * CATALOG_FACTOR)
   if (backend === 'agy') {
-    const catalog = await run([primary, 'models'])
-    if (catalog?.exitCode !== 0 || !catalog.stdout.split('\n').some(line => /^[\w]+(?:-[\w]+)+(?:\s|$)/.test(line.trim()))) {
+    const catalog = await slow([primary, 'models'])
+    if (!catalog) {
+      problems.push(`agy models did not answer within ${timeoutMs * CATALOG_FACTOR / 1000} s. Retry agy models; if it hangs, check your network and Antigravity sign-in.`)
+    } else if (catalog.exitCode !== 0 || !catalog.stdout.split('\n').some(line => /^[\w]+(?:-[\w]+)+(?:\s|$)/.test(line.trim()))) {
       problems.push('agy models did not return a model catalog. Sign in to Antigravity and retry agy models.')
     }
     return
@@ -96,7 +101,7 @@ async function checkCli($: EngineInterface, report: HealthReport, cliPath: unkno
 
   const [login, catalog, server] = await Promise.all([
     run([primary, 'login', 'status']),
-    run([primary, 'debug', 'models']),
+    slow([primary, 'debug', 'models']),
     run([primary, 'app-server', '--help']),
   ])
   if (login?.exitCode !== 0 || !/^\s*logged in\b/im.test(`${login.stdout}\n${login.stderr}`))

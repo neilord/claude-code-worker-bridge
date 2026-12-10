@@ -301,10 +301,14 @@ printf '%s\n' '{"reviewGate":"sol"}' | claude plugin configure codex@worker-brid
 ```
 
 The gate waits for background tasks to finish before reviewing a bounded Git
-patch. Untracked files over 256 KiB are listed by path and blob hash. Critical
-or high findings send Claude back to verify and address them. If a review fails,
-Claude can stop and the same changes are skipped on later stops. After two
-consecutive failures, the gate is disabled for the rest of the session.
+patch. Untracked files over 256 KiB are listed by path and blob hash. A fail
+verdict or any critical or high finding sends Claude back to verify the findings
+and address confirmed issues. Overlapping stops in one session wait their turn.
+Later stops reuse the recorded outcome for the same diff. If the reviewer
+fails to run or return a verdict, Claude can stop and the same changes are skipped
+on later stops. After two consecutive reviewer failures, the gate is disabled for
+the rest of the session. CLI configuration problems show a warning once per
+session and leave the diff eligible for review after the CLI is fixed.
 
 Codex takes precedence when both plugins have an enabled reviewer. Codex reviews
 read-only. Antigravity reviews only in writable parent modes, using its terminal

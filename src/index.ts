@@ -3,7 +3,7 @@ import { AGY_QUEUED } from './backends/agy-stream'
 import { STEER_UNCONFIRMED } from './backends/codex-app-server'
 import { bridgeError, hookError } from './errors'
 import { agentRegistrations, backendOf, resetCliCache, resolveModel, type Backend } from './families'
-import { registerGate } from './gate'
+import { registerGate, type GateSession } from './gate'
 import { GUIDE_HANDOFF, renderGuide, type GuideContribution } from './guide'
 import { AGY_READ_ONLY_ERROR, readOnly } from './permissions'
 import { stopActiveRuns } from './process'
@@ -27,7 +27,8 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
   const registrations = agentRegistrations(selected, options)
   const enabled = new Map(registrations.map(r => [`${selected}:${r.name}`, r.name]))
   const cliPath = options.cliPath
-  registerGate(on, selected, options.reviewGate, registrations.map(r => r.name), cliPath)
+  const gateSessions = new Map<string, GateSession>()
+  registerGate(on, selected, options.reviewGate, registrations.map(r => r.name), cliPath, gateSessions)
   // Keep ownership established by the engine even if loading the state fails.
   const discovered = new Map<string, string>()
   const knownFamily = (id: string) => {
@@ -83,6 +84,7 @@ export function registerBridge(on: Parameters<Register>[0], selected: Backend, o
     return next(e)
   }).catch(($, e, next) => next(e))
   on('session.end', async ($, e, next) => {
+    gateSessions.delete(e.sessionId)
     await stopActiveRuns()
     return next(e)
   })

@@ -82,7 +82,8 @@ test('healthy Codex checks both copies and stays silent', async () => {
   expect(report.problems).toEqual([])
   expect(report.binary).toBe(BIN)
   expect(runs.filter(({ argv }) => argv[1] === '--version').map(({ argv }) => argv[0])).toEqual([BIN, PATH_BIN])
-  expect(runs.every(run => run.timeoutMs === 3000)).toBe(true)
+  expect(runs.filter(({ argv }) => argv[1] === 'debug').map(run => run.timeoutMs)).toEqual([12000])
+  expect(runs.filter(({ argv }) => argv[1] !== 'debug').every(run => run.timeoutMs === 3000)).toBe(true)
   expect(toasts).toEqual([])
   expect(logs).toEqual([`Worker bridge ${VERSION} health check\ncodex: using ${BIN} ${tested} (search); supported >=${minimum}, tested <=${tested}`])
 })
@@ -228,7 +229,8 @@ test('Codex bounds stalled probes and contains thrown ones', async () => {
     expect.stringContaining('Codex login'), expect.stringContaining('app-server help failed'),
   ])
   await reportHealth($, report)
-  expect(runs.every(run => run.timeoutMs === 5)).toBe(true)
+  expect(runs.filter(({ argv }) => argv[1] === 'debug').map(run => run.timeoutMs)).toEqual([20])
+  expect(runs.filter(({ argv }) => argv[1] !== 'debug').every(run => run.timeoutMs === 5)).toBe(true)
   expect(toasts[0]).toContain('Could not write a bridge health log')
 })
 

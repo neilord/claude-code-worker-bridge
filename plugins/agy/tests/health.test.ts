@@ -116,10 +116,11 @@ test('Antigravity bounds a stalled catalog and contains a thrown filesystem prob
   const { $, runs } = fixture({ hangModels: true, throwOnShadow: true })
   const report = await checkHealth($, 'agy', { timeoutMs: 15 })
   expect(report.problems).toEqual([
-    expect.stringContaining('agy models did not return a model catalog'),
+    expect.stringContaining('agy models did not answer within 0.06 s'),
     expect.stringContaining('Could not inspect ~/.claude/remote/plugins/agy'),
   ])
-  expect(runs.every(({ timeoutMs }) => timeoutMs === 15)).toBe(true)
+  expect(runs.filter(({ argv }) => argv[1] === 'models').map(run => run.timeoutMs)).toEqual([60])
+  expect(runs.filter(({ argv }) => argv[1] !== 'models').every(run => run.timeoutMs === 15)).toBe(true)
 })
 
 test('Antigravity health and resolution both prefer cliPath and reject invalid overrides', async () => {
