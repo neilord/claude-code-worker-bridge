@@ -2,7 +2,7 @@
 
 ## 0.8.1
 
-Unreleased.
+Released 2026-12-10.
 
 - **Health check.** Failed model catalog and Codex login checks retry once.
   If the retry fails, the health log records the exit status, elapsed time,
