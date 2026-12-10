@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.8.0
+
+Unreleased.
+
+- **Codex app-server.** Codex workers run on `codex app-server` by default. A
+  mid-run `SendMessage` steers the running turn instead of waiting for a
+  follow-up. Set the `codexBackend` option to `exec` to keep `codex exec`;
+  the bridge falls back to exec on its own when app-server fails to start.
+  Read-only parent modes stay on hardened exec.
+- **Antigravity follow-ups.** A mid-run `SendMessage` reaches the same `agy`
+  process as another turn over stream-json input. Workers get a clean end of
+  input and five seconds to exit.
+- **Reviews.** A first line `Worker review: standard` or `adversarial` asks any
+  worker for a read-only review with findings JSON. A first line
+  `Worker output schema: {json}` enforces structured output on a plain Agent
+  call.
+- **Stop review gate (off by default).** Set `reviewGate` to review the working
+  tree before Claude stops. Critical or high findings, or a fail verdict,
+  block the stop with untrusted-output framing. Each diff is reviewed once,
+  Esc cancels the reviewer, and two failures in a row turn the gate off for the
+  session.
+- **Health check.** Each session checks the CLI, login, model catalog, legacy
+  installs and the log directory. Problems appear in one toast and a log.
+- **CLI version policy.** The bridge supports Codex 0.154.0 and Antigravity
+  1.5.20 or newer, and has been tested through Codex 0.172.0 and Antigravity
+  1.5.28. Older CLIs are refused with an upgrade command; newer ones run with
+  one warning per version. The new `cliPath` option picks the executable, and
+  every log records the CLI path and version.
+  ([ADR 0008](docs/decisions/0008-cli-version-policy.md))
+- A weekly CI job installs the newest Codex and Antigravity CLIs and checks
+  the flags and app-server schema the bridge uses, without signing in.
+- The bridge is split into modules under `src/`, copied into each plugin.
+  ([ADR 0006](docs/decisions/0006-shared-bridge-modules.md))
+- Worker CLIs are never run from relative `PATH` entries.
+- Read-only Antigravity over ACP was evaluated and does not ship: web search
+  and nested subagents run without asking the client. Antigravity still
+  refuses read-only parent modes.
+
 ## 0.7.1
 
 Released 2026-12-10.

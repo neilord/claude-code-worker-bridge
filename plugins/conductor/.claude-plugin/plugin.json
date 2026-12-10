@@ -1,6 +1,6 @@
 {
   "name": "conductor",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Coordinate research, implementation, and independent verification with Claude Code subagents.",
   "license": "MIT",
   "homepage": "https://github.com/neilord/claude-code-worker-bridge",

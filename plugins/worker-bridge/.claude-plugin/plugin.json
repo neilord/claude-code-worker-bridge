@@ -1,6 +1,6 @@
 {
   "name": "worker-bridge",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "One install for Worker Bridge: Codex and Antigravity workers as native Claude Code subagents, plus the Conductor skill.",
   "license": "MIT",
   "homepage": "https://github.com/neilord/claude-code-worker-bridge",

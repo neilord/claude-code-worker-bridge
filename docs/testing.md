@@ -178,6 +178,42 @@ and [headless input](https://antigravity.google/docs/cli/headless).
 A scratch Claude Code hook called `agent.spawn` for `agy:neon` in a plan-mode
 session. The bridge returned its read-only refusal before launching `agy`.
 
+## 0.8.0 live probes
+
+Desktop Claude Code session on macOS, Codex CLI 0.172.0, plugins loaded from the
+0.8 branch. Antigravity items wait for its quota reset.
+
+| Check | Result |
+| --- | --- |
+| Mid-run `SendMessage` to a running `codex:sol` changes the answer through `turn/steer` | Pass |
+| `codexBackend` set to `exec` runs the same task on exec with a Follow-up section | Pass |
+| `TaskStop` on an app-server worker leaves no app-server or `tail` process and removes the inbox | Pass |
+| Worktree isolation on app-server: the marker exists only in the reported checkout and a follow-up resumes there | Pass |
+| `SendMessage` after completion resumes the thread with `thread/resume` | Pass |
+| `Worker review: standard` on `codex:sol` returns findings JSON and cannot write | Pass |
+| Workflow `agent(..., {schema})` on Codex returns typed results | Pass |
+| Session-start health check writes a log naming the copies it found | Pass for the log. The toast was not observed |
+| Stop gate on a diff with a crash that contradicts its own comment | Fail on 0.8 before `72b1ed5`: the reviewer rated it medium and allowed the stop. A second stop on the same diff did not review again |
+| No worker process or inbox directory left after session end | Pass |
+| Antigravity same-process follow-up, review header and Workflow schema | Not run (quota) |
+| Stop gate turned off | Not run separately |
+
+The gate fix was checked with the official Codex CLI on the same diff: without a
+severity rubric two of two reviews rated the bug medium and passed it, with the
+rubric two of two rated it high and failed it. The fixed gate has not had a
+desktop rerun.
+
+### Read-only Antigravity over ACP
+
+`agy acp --sandbox` 1.5.27 with every `session/request_permission` answered
+`reject_once`. Writing files, editing files, running commands and running
+workflows asked and were blocked. Web search, nested subagents, subagent
+definition and management, and swarm ran without asking. Antigravity's
+documentation also says actions its own rules allow skip the prompt. A client
+gate therefore cannot keep Antigravity read-only, and
+[ADR 0005](decisions/0005-read-only-workers.md) stands: Antigravity refuses
+read-only parent modes.
+
 ## Behaviours proven only live
 
 These were proven live against real CLIs on 0.2.x and are covered by mocks since:
@@ -197,5 +233,9 @@ These were proven live against real CLIs on 0.2.x and are covered by mocks since
   including `schedule`, `run_workflow` and `send_message`.
 - A fresh 0.7.0 session-end process cleanup proof and a live
   `SendMessage` addressed by worker name. The name path has a mock regression test.
+- On 0.8.0: Antigravity same-process follow-ups and shutdown, the
+  Antigravity review header and Stop gate, the fixed Codex Stop gate in a
+  desktop session, the health check toast, and the CLI version policy with a
+  real `cliPath`.
 
 Update these lists when you add or retire a live proof.
