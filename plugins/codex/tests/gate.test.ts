@@ -164,11 +164,12 @@ test('the snapshot streams its full fingerprint and caps the patch and oversized
 })
 
 test('medium findings allow Stop and the same diff is reviewed once per session', { options: { reviewGate: 'sol' } }, async ($, on) => {
-  const { state, reviews } = host(on)
-  state.output = events({ verdict: 'fail', findings: [finding('medium')] })
+  const { state, reviews, writes } = host(on)
+  state.output = events({ verdict: 'pass', findings: [finding('medium')] })
   expect((await $.classic.Stop(STOP)).block).toBeUndefined()
   await $.classic.Stop(STOP)
   expect(reviews).toHaveLength(1)
+  expect(writes.get(LOG)).toContain('Verdict pass. Allowed with 1 finding(s).\n- MEDIUM src/example.ts:7 Lost update')
   state.fingerprint = 'b'.repeat(40)
   await $.classic.Stop(STOP)
   state.fingerprint = 'a'.repeat(40)
@@ -176,6 +177,15 @@ test('medium findings allow Stop and the same diff is reviewed once per session'
   expect(reviews).toHaveLength(2)
   await $.classic.Stop({ ...STOP, session_id: 'different-session' })
   expect(reviews).toHaveLength(3)
+})
+
+test('a fail verdict blocks even when every finding is rated below high, and the prompt carries the severity rubric', { options: { reviewGate: 'sol' } }, async ($, on) => {
+  const { state, reviews } = host(on)
+  state.output = events({ verdict: 'fail', findings: [finding('low'), finding('medium')] })
+  const block = (await $.classic.Stop(STOP)).block
+  expect(block).toContain('- MEDIUM src/example.ts:7')
+  expect(block!.indexOf('MEDIUM')).toBeLessThan(block!.indexOf('LOW'))
+  expect(reviews[0]?.input).toContain('high = a crash, exception or wrong result')
 })
 
 test('failed diffs are remembered, success resets the streak, and two consecutive failures back off once', { options: { reviewGate: 'sol' } }, async ($, on) => {
