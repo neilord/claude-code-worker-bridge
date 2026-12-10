@@ -200,8 +200,22 @@ Desktop Claude Code session on macOS, Codex CLI 0.172.0, plugins loaded from the
 
 The gate fix was checked with the official Codex CLI on the same diff: without a
 severity rubric two of two reviews rated the bug medium and passed it, with the
-rubric two of two rated it high and failed it. The fixed gate has not had a
-desktop rerun.
+rubric two of two rated it high and failed it.
+
+Rerun on the build rebased onto 0.7.1, with the CLI version policy and gate
+fixes (`fb1b62d`):
+
+| Check | Result |
+| --- | --- |
+| Mid-run `SendMessage` steers a running `codex:sol` on app-server | Pass |
+| `SendMessage` after completion resumes the same thread and recalls the first turn | Pass |
+| Health logs name the resolved CLI, its version, its source and the supported range, and a different `agy` first on `PATH` is a note | Pass |
+| Stop gate on the same crash-versus-comment diff | Pass: verdict fail, rated high, stop blocked with the fenced findings section. The review log header names the Codex path and version |
+| No worker process left after the runs | Pass |
+
+The rerun found the health check reporting a working `agy models` as signed out,
+because the catalog took 3.7 s against a 3 s probe limit. Catalog probes now
+get four times the probe limit.
 
 ### Read-only Antigravity over ACP
 
@@ -234,8 +248,8 @@ These were proven live against real CLIs on 0.2.x and are covered by mocks since
 - A fresh 0.7.0 session-end process cleanup proof and a live
   `SendMessage` addressed by worker name. The name path has a mock regression test.
 - On 0.8.0: Antigravity same-process follow-ups and shutdown, the
-  Antigravity review header and Stop gate, the fixed Codex Stop gate in a
-  desktop session, the health check toast, and the CLI version policy with a
-  real `cliPath`.
+  Antigravity review header and Stop gate, the health check toast, the longer
+  catalog timeout, and the CLI version policy with a real `cliPath`, an old
+  CLI or one newer than tested.
 
 Update these lists when you add or retire a live proof.
