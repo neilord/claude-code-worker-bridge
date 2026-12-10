@@ -1,7 +1,7 @@
 import type { EngineInterface, ProcessRunInit } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 import { checkHealth, reportHealth } from '../hooks/bridge/health'
-import { CLI_SUPPORT, resetCliCache, resolveCli, VERSION } from '../hooks/bridge/families'
+import { CLI_SUPPORT, resetCliCache, resolveCli, resolveModel, VERSION } from '../hooks/bridge/families'
 
 const HOME = '/fixture/home'
 const CONFIG = '/fixture/config'
@@ -20,6 +20,8 @@ function fixture(options: {
   version?: string
   pathVersion?: string
   store?: Map<string, unknown>
+  storeGet?: (expire: () => void) => Promise<unknown>
+  storeSet?: (expire: () => void) => Promise<unknown>
   binary?: boolean
   mode?: string
   logKind?: 'file' | 'dir'
@@ -36,12 +38,15 @@ function fixture(options: {
   resetCliCache()
   const store = options.store ?? new Map<string, unknown>()
   const $ = {
-    store: { get: async (key: string) => store.get(key), set: async (key: string, value: unknown) => store.set(key, value) },
+    store: {
+      get: async (key: string) => options.storeGet ? options.storeGet(expire) : store.get(key),
+      set: async (key: string, value: unknown) => options.storeSet ? options.storeSet(expire) : store.set(key, value),
+    },
     env: { get: async (name: string) => ({ HOME, CLAUDE_CONFIG_DIR: CONFIG })[name] },
     clock: { after: (_: number, fire: () => void) => { expire = fire; return { cancel() {} } } },
     fs: {
       exists: async (path: string) =>
-        (path === BIN && options.binary !== false) || (path === LOG_DIR && !options.noLogDirectory)
+        (path === LOG_DIR && !options.noLogDirectory)
         || (path === SHADOW && options.shadow === true) || Object.hasOwn(options.files ?? {}, path),
       stat: async (path: string) => ({ kind: path === LOG_DIR ? options.logKind ?? 'dir' : 'dir', isLink: path === LOG_DIR && options.logLink }),
       read: async (path: string) => options.files?.[path],
@@ -52,7 +57,7 @@ function fixture(options: {
         const custom = options.run?.(argv, expire)
         if (custom) return custom
         if (argv[3] === 'worker-bridge-cli-path') return { ...OK, exitCode: argv[4] === PIN ? 0 : 1 }
-        if (argv[3] === 'worker-bridge-path') return { ...OK, stdout: options.binary === false ? '' : `${PATH_BIN}\0` }
+        if (argv[3] === 'worker-bridge-path') return { ...OK, stdout: options.binary === false ? '' : `${argv[5] ?? PATH_BIN}\0` }
         if (argv[3] === 'worker-bridge-mode') return { ...OK, stdout: options.mode ?? '700' }
         if (argv[3] === 'worker-bridge-health') {
           logs.push(argv[6]!)
@@ -103,6 +108,20 @@ test('health and worker launch skip cwd and relative PATH entries without runnin
   }
 })
 
+test('search skips a directory or non-executable file in the preferred bin directory', async () => {
+  for (const rejected of ['directory', 'non-executable file']) {
+    const { $, runs } = fixture({ files: { [BIN]: rejected }, run: argv => {
+      if (argv[3] !== 'worker-bridge-path') return
+      expect(argv[2]).toContain('[ -f "$path" ] && [ -x "$path" ]')
+      expect(argv[2]).not.toContain(BIN)
+      expect(argv.slice(4)).toEqual(['codex', BIN, '/opt/homebrew/bin/codex', '/usr/local/bin/codex', `${HOME}/.npm-global/bin/codex`])
+      return { ...OK, stdout: `${PATH_BIN}\0` }
+    } })
+    expect(await resolveCli($, 'codex')).toEqual({ path: PATH_BIN, version: tested, source: 'search' })
+    expect(runs.map(({ argv }) => argv[0])).toEqual(['/bin/sh', PATH_BIN])
+  }
+})
+
 test('Codex reports a discovered CLI whose version cannot be read', async () => {
   const { $ } = fixture({
     run: argv => argv[0] === BIN && argv[1] === '--version' ? { ...OK, stdout: 'unexpected output' } : undefined,
@@ -110,6 +129,21 @@ test('Codex reports a discovered CLI whose version cannot be read', async () => 
   const report = await checkHealth($, 'codex')
   expect(report.problems).toEqual([])
   expect(report.notes[0]).toContain(`${BIN} (version unavailable)`)
+})
+
+test('Codex accepts a source build and logs its version as unavailable', async () => {
+  const { $, logs } = fixture({ version: '0.0.0' })
+  const report = await checkHealth($, 'codex')
+  await reportHealth($, report)
+  expect(report.problems).toEqual([])
+  expect(logs[0]).toContain(`${BIN} (version unavailable)`)
+})
+
+test('model resolution checks the CLI minimum before returning for an unknown family', async () => {
+  const { $, runs } = fixture({ version: '0.0.1' })
+  await expect(resolveModel($, 'unknown', 'codex')).rejects.toThrow('Minimum required')
+  expect(runs.some(({ argv }) => argv[1] === 'debug')).toBe(false)
+  expect(await resolveModel($, 'unknown', 'codex', undefined, { path: BIN, version: tested, source: 'search' })).toBeUndefined()
 })
 
 test('Codex logs a different first PATH copy without a toast', async () => {
@@ -204,8 +238,9 @@ test('Codex health and resolution both prefer cliPath and reject invalid overrid
   expect(report.problems).toEqual([])
   expect(report.binary).toBe(PIN)
   expect(report.notes[0]).toContain(`${PIN} ${tested} (cliPath)`)
+  expect(report.notes[1]).toContain(`first on PATH at ${PATH_BIN}`)
   expect(await resolveCli($, 'codex', PIN)).toEqual({ path: PIN, version: tested, source: 'cliPath' })
-  expect(runs.filter(({ argv }) => argv[0] === PIN && argv[1] === '--version')).toHaveLength(1)
+  expect(runs.filter(({ argv }) => argv[1] === '--version').map(({ argv }) => argv[0])).toEqual([PIN])
   expect(runs.filter(({ argv }) => argv[1] === 'login').map(({ argv }) => argv[0])).toEqual([PIN])
 
   for (const cliPath of ['relative/codex', '/fixture/non-executable/codex']) {
@@ -229,12 +264,40 @@ test('Codex health refuses a prerelease of the minimum before account probes', a
 test('Codex rechecks a changed version across sessions and warns once per newer version', async () => {
   const store = new Map<string, unknown>()
   for (const [version, shouldWarn] of [[tested, false], ['2.10.0', true], ['2.10.0', false], ['2.11.0', true]] as const) {
-    const { $, toasts, runs } = fixture({ version, store })
+    const { $, toasts, runs, logs } = fixture({ version, store })
     const report = await checkHealth($, 'codex')
     await reportHealth($, report)
     expect(report.notes[0]).toContain(`${BIN} ${version}`)
     expect(toasts).toHaveLength(shouldWarn ? 1 : 0)
     if (shouldWarn) expect(toasts[0]).toContain(`newer than tested ${tested}`)
+    if (version !== tested) expect(logs[0]).toContain(`newer than tested ${tested}`)
     expect(runs.some(({ argv }) => argv[0] === BIN && argv[1] === 'login')).toBe(true)
   }
 })
+
+for (const operation of ['read', 'write'] as const) {
+  test(`Codex shows and logs the newer-version warning when the store ${operation} times out`, async () => {
+    const version = '2.10.0'
+    const store = new Map<string, unknown>()
+    const stall = (expire: () => void) => {
+      expire()
+      return new Promise(() => {})
+    }
+    const { $, toasts, logs } = fixture({ version, store,
+      ...(operation === 'read' ? { storeGet: stall } : { storeSet: expire => {
+        // The store can persist the marker before its acknowledgement arrives.
+        store.set(`cli-version-warning:codex:${version}`, true)
+        return stall(expire)
+      } }),
+    })
+    const report = await checkHealth($, 'codex', { timeoutMs: 5 })
+    expect(report.problems).toEqual([expect.stringContaining(`newer than tested ${tested}`)])
+    await reportHealth($, report)
+    expect(toasts[0]).toContain(`newer than tested ${tested}`)
+    expect(logs[0]).toContain(`newer than tested ${tested}`)
+    const later = fixture({ version, store })
+    await reportHealth(later.$, await checkHealth(later.$, 'codex'))
+    expect(later.toasts).toEqual([])
+    expect(later.logs[0]).toContain(`newer than tested ${tested}`)
+  })
+}

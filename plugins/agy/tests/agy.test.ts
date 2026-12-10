@@ -31,7 +31,7 @@ function host(
     bypass?: boolean
     failAppendAt?: number
     settings?: object
-    onRun?: (argv: readonly string[]) => { exitCode: number; stdout: string; stderr: string } | undefined
+    onRun?: (argv: readonly string[], timeoutMs?: number) => { exitCode: number; stdout: string; stderr: string } | undefined
     turns?: (signal: AbortSignal) => AsyncGenerator<string, void>
     waitForEof?: boolean
     hangAfterEof?: boolean
@@ -58,11 +58,12 @@ function host(
   on('session.cwd', () => ({ value: '/src/repo' }) as never)
   on('fs.write', ($, e) => (writes.set(e.path, e.text), { value: undefined }) as never)
   const settingsPath = '/home/me/.gemini/antigravity-cli/settings.json'
-  on('fs.exists', ($, e) => ({ value: e.path === '/home/me/.local/bin/agy' || (e.path === settingsPath && opts?.settings !== undefined) }) as never)
+  on('fs.exists', ($, e) => ({ value: e.path === settingsPath && opts?.settings !== undefined }) as never)
   on('fs.read', ($, e, next) => e.path === settingsPath && opts?.settings ? { value: JSON.stringify(opts.settings) } : next(e))
   on('process.run', ($, e) => {
     const { argv } = e
     const result = (stdout = '') => ({ value: { exitCode: 0, stdout, stderr: '' } }) as never
+    if (argv[3] === 'worker-bridge-path') return result(`${argv[5]}\0`)
     if (argv[3] === 'worker-bridge-log') return result(LOG + '\n')
     if (argv[3] === 'worker-bridge-agy-inbox') {
       expect(argv[2]).toContain('umask 077')
@@ -90,7 +91,7 @@ function host(
       lifecycle.push(argv[0])
       return result()
     }
-    const override = opts?.onRun?.(argv)
+    const override = opts?.onRun?.(argv, e.init?.timeoutMs)
     return override ? { value: override } as never : result(MODELS)
   })
   on('session.messages', ($, e) =>
@@ -326,15 +327,15 @@ test('abandoning the Antigravity step closes its process and removes its inbox',
   expect(h.inboxes.size).toBe(0)
 })
 
-test('agy retries model discovery after a failed CLI call, then caches the catalog', async ($, on) => {
+test('agy falls back after a bounded model catalog timeout, then retries and caches the catalog', async ($, on) => {
   let calls = 0
   const { runs } = host(on, [{ role: 'user', text: 'Read.' }], AGY_STREAM, {
-    onRun: argv => {
+    onRun: (argv, timeoutMs) => {
       if (argv[1] !== 'models') return undefined
+      expect(timeoutMs).toBe(5000)
       calls++
-      return calls === 1
-        ? { exitCode: 1, stdout: 'temporary error', stderr: '' }
-        : { exitCode: 0, stdout: 'claude-opus-5-6-high\tFixture\n', stderr: '' }
+      if (calls === 1) throw new Error('Mock models command timed out.')
+      return { exitCode: 0, stdout: 'claude-opus-5-6-high\tFixture\n', stderr: '' }
     },
   })
   const input = { subagentType: 'agy:opus', permissionMode: 'default', prompt: 'Read.' } as never

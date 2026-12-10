@@ -192,7 +192,7 @@ Desktop Claude Code session on macOS, Codex CLI 0.172.0, plugins loaded from the
 | `SendMessage` after completion resumes the thread with `thread/resume` | Pass |
 | `Worker review: standard` on `codex:sol` returns findings JSON and cannot write | Pass |
 | Workflow `agent(..., {schema})` on Codex returns typed results | Pass |
-| Session-start health check writes a log naming the copies it found | Pass for the log. The toast was not observed |
+| Session-start health check writes a log, including a PATH copy version mismatch | Pass for the log. The toast was not observed |
 | Stop gate on a diff with a crash that contradicts its own comment | Fail on 0.8 before `72b1ed5`: the reviewer rated it medium and allowed the stop. A second stop on the same diff did not review again |
 | No worker process or inbox directory left after session end | Pass |
 | Antigravity same-process follow-up, review header and Workflow schema | Not run (quota) |

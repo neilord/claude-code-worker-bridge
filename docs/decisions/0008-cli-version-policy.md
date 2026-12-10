@@ -7,9 +7,10 @@
 
 Use one CLI resolver for launches, model discovery, Stop reviews, and health.
 An explicit `cliPath` overrides search and must name an executable file. Cache
-`--version` by path during the session. Refuse versions below the minimum,
-allow unreadable versions with a log note, and warn once per backend and
-version above the tested bound. Persist those warnings in the plugin store.
+successful `--version` probes by path during the session. Refuse versions below
+the minimum. Allow `0.0.0` source builds and unreadable versions with a log
+note. Warn once per backend and version above the tested bound and persist
+those warnings in the plugin store.
 
 ## Rationale
 
@@ -38,7 +39,9 @@ session accounts for Antigravity's in-place updates.
 ## Consequences
 
 - Installations below the minimum need an upgrade before they can run a worker
-  or review. A different version first on `PATH` appears in the health log.
+  or review. The health log notes a version mismatch with the first `PATH`
+  executable when using search. With `cliPath`, it notes a different `PATH`
+  executable by path alone.
 - The [weekly CLI contract](../testing.md#no-login-cli-contract) checks both
   vendor distributions without account access. Updating the tested bounds
   remains a maintainer decision.

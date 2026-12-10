@@ -70,13 +70,15 @@ export const CLI_SUPPORT = {
 export const backendOf = (agent: { backend?: Backend }): Backend => agent.backend ?? 'codex'
 export const label = (agent: { backend?: Backend }) => (backendOf(agent) === 'agy' ? 'Antigravity' : 'Codex')
 
+const CATALOG_TIMEOUT_MS = 5000
+
 // Share the in-flight request for the selected executable, including across worker turns.
 const agyCatalogs = new Map<string, Promise<string[]>>()
 async function resolveAgyModel($: EngineInterface, family: string, bin: string, effort?: string): Promise<string> {
   const fallback = AGY_FAMILIES[family]!.fallback
   let agyCatalog = agyCatalogs.get(bin)
   if (!agyCatalog) {
-    agyCatalog = $.process.run([bin, 'models']).then(result => result.exitCode === 0
+    agyCatalog = $.process.run([bin, 'models'], { timeoutMs: CATALOG_TIMEOUT_MS }).then(result => result.exitCode === 0
       ? result.stdout.split('\n').map(line => line.trim().split(/\s/)[0] ?? '').filter(Boolean) : [])
       .catch(() => []).then(models => {
         if (!models.length && agyCatalogs.get(bin) === agyCatalog) agyCatalogs.delete(bin)
@@ -118,18 +120,18 @@ export function catalogModel(catalog: Catalog, family: string): string | undefin
   return best
 }
 
-export async function resolveModel($: EngineInterface, family: string, backend: Backend, effort?: string, selected?: Cli, cliPath?: string): Promise<string | undefined> {
-  const f = (backend === 'agy' ? AGY_FAMILIES : FAMILIES)[family]
-  if (!f) return undefined
+export async function resolveModel($: EngineInterface, family: string, backend: Backend, effort?: string, selected?: Cli, cliPath?: unknown): Promise<string | undefined> {
   const cli = selected ?? await resolveCli($, backend, cliPath)
   requireSupportedCli(backend, cli)
+  const f = (backend === 'agy' ? AGY_FAMILIES : FAMILIES)[family]
+  if (!f) return undefined
   if (backend === 'agy') return resolveAgyModel($, family, cli.path, effort)
   // The cache is only refreshed once Codex runs (and Codex Desktop writes it
   // too), so the first run after a release would read a stale list: ask the
   // CLI, which refreshes it first, and fall back to the cache as it stands.
   const catalogs: (() => Promise<Catalog>)[] = [
     async () => {
-      const r = await $.process.run([cli.path, 'debug', 'models'])
+      const r = await $.process.run([cli.path, 'debug', 'models'], { timeoutMs: CATALOG_TIMEOUT_MS })
       if (r.exitCode !== 0) throw new Error(r.stderr)
       return JSON.parse(r.stdout)
     },
@@ -149,23 +151,33 @@ const binDirs = (home: string | undefined) =>
   [home && `${home}/.local/bin`, '/opt/homebrew/bin', '/usr/local/bin', home && `${home}/.npm-global/bin`]
     .filter((dir): dir is string => Boolean(dir?.startsWith('/')))
 
-const FIRST_ON_PATH = [
+const FIND_CLI = [
+  'backend=$1; shift',
+  'for path do',
+  '  if [ -f "$path" ] && [ -x "$path" ]; then printf "%s\\000" "$path"; exit; fi',
+  'done',
   'rest=${PATH-}',
   'while :; do',
   '  dir=${rest%%:*}',
   '  case "$dir" in',
-  '    /*) path="${dir%/}/$1"; if [ -f "$path" ] && [ -x "$path" ]; then printf "%s\\000" "$path"; exit; fi;;',
+  '    /*) path="${dir%/}/$backend"; if [ -f "$path" ] && [ -x "$path" ]; then printf "%s\\000" "$path"; exit; fi;;',
   '  esac',
   '  case "$rest" in *:*) rest=${rest#*:};; *) break;; esac',
   'done',
 ].join('\n')
 
-export async function firstCliOnPath($: EngineInterface, backend: Backend, timeoutMs: number) {
-  const lookup = await $.process.run(['/bin/sh', '-c', FIRST_ON_PATH, 'worker-bridge-path', backend], { timeoutMs }).catch(() => undefined)
+async function findCli($: EngineInterface, backend: Backend, timeoutMs: number, candidates: string[] = []) {
+  const lookup = await $.process.run(['/bin/sh', '-c', FIND_CLI, 'worker-bridge-path', backend, ...candidates], { timeoutMs }).catch(() => undefined)
   if (lookup?.exitCode === 0 && !lookup.isStdoutTruncated) return lookup.stdout.split('\0').find(path => path.startsWith('/'))
 }
 
+export function firstCliOnPath($: EngineInterface, backend: Backend, timeoutMs: number) {
+  return findCli($, backend, timeoutMs)
+}
+
 export type Cli = { path: string; version?: string; source: 'cliPath' | 'search' }
+
+export class CliConfigurationError extends Error {}
 
 const cliVersions = new Map<string, Promise<string | undefined>>()
 
@@ -184,25 +196,26 @@ export async function readCliVersion($: EngineInterface, path: string, timeoutMs
   if (cached) return cached
   const version = $.process.run([path, '--version'], { timeoutMs }).then(result => {
     if (result.exitCode !== 0) return undefined
-    return parseCliVersion(`${result.stdout}\n${result.stderr}`)
-  }).catch(() => undefined)
+    const parsed = parseCliVersion(`${result.stdout}\n${result.stderr}`)
+    return parsed === '0.0.0' ? undefined : parsed
+  }).catch(() => undefined).then(parsed => {
+    if (parsed === undefined && cliVersions.get(path) === version) cliVersions.delete(path)
+    return parsed
+  })
   cliVersions.set(path, version)
   return version
 }
 
-export async function resolveCli($: EngineInterface, backend: Backend, cliPath = '', timeoutMs = 3000): Promise<Cli> {
-  if (cliPath !== '') {
+export async function resolveCli($: EngineInterface, backend: Backend, cliPath?: unknown, timeoutMs = 3000): Promise<Cli> {
+  if (cliPath !== undefined && cliPath !== '') {
+    if (typeof cliPath !== 'string') throw new CliConfigurationError(`${backend} cliPath must be an absolute path to an executable file. Correct or clear the cliPath option.`)
     const valid = cliPath.startsWith('/') && !cliPath.includes('\0') &&
       await $.process.run(['/bin/sh', '-c', 'test -f "$1" && test -x "$1"', 'worker-bridge-cli-path', cliPath], { timeoutMs }).catch(() => undefined)
-    if (!valid || valid.exitCode !== 0) throw new Error(`${backend} cliPath ${JSON.stringify(cliPath)} must be an absolute path to an executable file. Correct or clear the cliPath option.`)
+    if (!valid || valid.exitCode !== 0) throw new CliConfigurationError(`${backend} cliPath ${JSON.stringify(cliPath)} must be an absolute path to an executable file. Correct or clear the cliPath option.`)
     return { path: cliPath, version: await readCliVersion($, cliPath, timeoutMs), source: 'cliPath' }
   }
   const home = await $.env.get('HOME')
-  for (const dir of binDirs(home)) {
-    const path = `${dir}/${backend}`
-    if (await $.fs.exists(path).catch(() => false)) return { path, version: await readCliVersion($, path, timeoutMs), source: 'search' }
-  }
-  const path = await firstCliOnPath($, backend, timeoutMs)
+  const path = await findCli($, backend, timeoutMs, binDirs(home).map(dir => `${dir}/${backend}`))
   if (!path) throw new Error(`${backend} was not found. Install the CLI and restart Claude Code with its absolute directory on PATH.`)
   return { path, version: await readCliVersion($, path, timeoutMs), source: 'search' }
 }
@@ -223,7 +236,7 @@ export function requireSupportedCli(backend: Backend, cli: Cli) {
   const { minimum } = CLI_SUPPORT[backend]
   if (!cli.version || compareCliVersion(cli.version, minimum) >= 0) return
   const update = backend === 'codex' ? 'npm install -g @openai/codex@latest' : 'agy update'
-  throw new Error(`${backend} at ${cli.path} reports ${cli.version}. Minimum required is ${minimum}. Upgrade with \`${update}\`.`)
+  throw new CliConfigurationError(`${backend} at ${cli.path} reports ${cli.version}. Minimum required is ${minimum}. Upgrade with \`${update}\`.`)
 }
 
 export function cliDescription(cli: Cli) {

@@ -27,7 +27,8 @@ function host(on: On, version = CLI_SUPPORT.agy.tested) {
   on('session.usage', () => ({ value: { context: { breakdown: {
     agents: state.registered.map(agentType => ({ agentType, source: 'plugin', tokens: 1 })),
   } } } }) as never)
-  on('fs.exists', ($, e) => ({ value: e.path.endsWith('/agy') }))
+  on('fs.exists', () => ({ value: false }))
+  on('ui.toast', () => ({ value: undefined }))
   on('fs.write', ($, e) => {
     writes.set(e.path, e.text)
     if (e.path === LOG) logs.push(e.text)
@@ -37,6 +38,7 @@ function host(on: On, version = CLI_SUPPORT.agy.tested) {
     const { argv } = e
     if (argv[1] === 'rev-parse') return result(`${STOP.cwd}\n`)
     if (argv[3] === 'worker-bridge-review-diff') return result(`${state.fingerprint}\ncomplete\ndiff --git a/example.ts b/example.ts\n+example`)
+    if (argv[3] === 'worker-bridge-path') return result(`${argv[5]}\0`)
     if (argv[3] === 'worker-bridge-cli-path' && argv[4] === PIN) return result()
     if (argv[1] === '--version') return result(version)
     if (argv[3] === 'worker-bridge-log') return result(LOG)
@@ -62,6 +64,7 @@ test('Antigravity skips plan, absent and unknown permission modes and logs the s
   for (const permission_mode of ['plan', undefined, 'unrecognized'])
     expect((await $.classic.Stop({ ...STOP, permission_mode })).block).toBeUndefined()
   expect(reviews).toHaveLength(0)
+  expect(logs.every(log => log.includes('CLI unresolved'))).toBe(true)
   for (const mode of ['plan', 'unknown', 'unrecognized'])
     expect(logs.some(log => log.includes(`Skipped in read-only parent mode (${mode})`))).toBe(true)
 })

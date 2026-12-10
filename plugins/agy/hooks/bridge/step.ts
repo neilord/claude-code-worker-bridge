@@ -32,7 +32,7 @@ export function registerStep(
   discovered: Map<string, string>,
   knownFamily: (id: string) => string | undefined,
   codexBackend: unknown,
-  cliPath: string,
+  cliPath: unknown,
 ) {
   on('turn.step', async function* ($, e, next) {
     if (!e.agentId) return yield* next(e)
@@ -124,7 +124,7 @@ export function registerStep(
 
     if (!input && agent.answer) {
       const log = await createLog($, selected, e.agentId)
-      if (log) await $.fs.write(log, `Worker bridge ${VERSION}; step ${e.index}; re-asked; messageCount ${e.messageCount}\n`).catch(() => undefined)
+      if (log) await $.fs.write(log, `Worker bridge ${VERSION}; CLI not invoked; step ${e.index}; re-asked; messageCount ${e.messageCount}\n`).catch(() => undefined)
     }
 
     // Nothing new for Codex (only harness nudges): deliver the last answer again.

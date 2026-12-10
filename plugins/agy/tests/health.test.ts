@@ -38,7 +38,7 @@ function fixture(options: {
     fs: {
       exists: async (path: string) => {
         if (path === SHADOW && options.throwOnShadow) throw new Error('inaccessible')
-        return (!options.pathOnly && path === BIN) || (path === SHADOW && options.shadow === true)
+        return path === SHADOW && options.shadow === true
       },
       stat: async () => ({ kind: 'dir' }),
       read: async () => { throw new Error('unexpected file read') },
@@ -47,7 +47,7 @@ function fixture(options: {
       run: async (argv: readonly string[], init: ProcessRunInit) => {
         runs.push({ argv, timeoutMs: init.timeoutMs })
         if (argv[3] === 'worker-bridge-cli-path') return { ...OK, exitCode: argv[4] === PIN ? 0 : 1 }
-        if (argv[3] === 'worker-bridge-path') return { ...OK, stdout: `${PATH_FIRST}\0${PATH_LATER}\0` }
+        if (argv[3] === 'worker-bridge-path') return { ...OK, stdout: `${(options.pathOnly ? undefined : argv[5]) ?? PATH_FIRST}\0${PATH_LATER}\0` }
         if (argv[3] === 'worker-bridge-health') {
           writes.push(argv.slice(4))
           return { ...OK, stdout: LOG }
@@ -128,8 +128,9 @@ test('Antigravity health and resolution both prefer cliPath and reject invalid o
   expect(report.problems).toEqual([])
   expect(report.binary).toBe(PIN)
   expect(report.notes[0]).toContain(`${PIN} ${tested} (cliPath)`)
+  expect(report.notes[1]).toContain(`first on PATH at ${PATH_FIRST}`)
   expect(await resolveCli($, 'agy', PIN)).toEqual({ path: PIN, version: tested, source: 'cliPath' })
-  expect(runs.filter(({ argv }) => argv[0] === PIN && argv[1] === '--version')).toHaveLength(1)
+  expect(runs.filter(({ argv }) => argv[1] === '--version').map(({ argv }) => argv[0])).toEqual([PIN])
   expect(runs.filter(({ argv }) => argv[1] === 'models').map(({ argv }) => argv[0])).toEqual([PIN])
 
   for (const cliPath of ['relative/agy', '/fixture/non-executable/agy']) {

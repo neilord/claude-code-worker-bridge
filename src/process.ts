@@ -43,18 +43,19 @@ export async function createLog($: EngineInterface, backend: Backend, agentId: s
   return undefined
 }
 
-export function createJournal($: EngineInterface, log?: string) {
+export function createJournal($: EngineInterface, log?: string, entryLimit = 2400) {
   const journal: string[] = []
+  const journalLimit = Math.max(250000, entryLimit + 4096)
   let journalSize = 0
   let flushAt = 0
   let flushing = Promise.resolve()
   return async (text: string, force = false) => {
     if (!log) return
     const now = await $.clock.now()
-    const entry = `[${new Date(now).toISOString()}] ${short(text.trimEnd(), 2400)}\n`
+    const entry = `[${new Date(now).toISOString()}] ${short(text.trimEnd(), entryLimit)}\n`
     journal.push(entry)
     journalSize += entry.length
-    while (journalSize > 250000) journalSize -= journal.shift()!.length
+    while (journalSize > journalLimit) journalSize -= journal.shift()!.length
     if (!force && now < flushAt) return
     flushAt = now + 1000
     flushing = flushing.then(() => $.fs.write(log, journal.join('')).catch(() => undefined))

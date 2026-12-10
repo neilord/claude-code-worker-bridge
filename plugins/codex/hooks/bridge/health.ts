@@ -14,7 +14,7 @@ export type HealthReport = {
   timeoutMs: number
 }
 
-export type HealthOptions = { timeoutMs?: number; cliPath?: string }
+export type HealthOptions = { timeoutMs?: number; cliPath?: unknown }
 
 async function probe<T>($: EngineInterface, timeoutMs: number, run: () => Promise<T>): Promise<T | undefined> {
   let timer: ReturnType<EngineInterface['clock']['after']> | undefined
@@ -39,20 +39,27 @@ type Run = ReturnType<typeof runner>
 
 const checkingWarnings = new Set<string>()
 
-async function firstVersionWarning($: EngineInterface, backend: Backend, version: string) {
+async function reportVersionWarning($: EngineInterface, report: HealthReport, version: string, warning: string) {
+  const { backend, timeoutMs, problems, notes } = report
   const key = `cli-version-warning:${backend}:${version}`
-  if (checkingWarnings.has(key)) return false
+  if (checkingWarnings.has(key)) {
+    notes.push(warning)
+    return
+  }
   checkingWarnings.add(key)
   try {
-    if (await $.store.get(key) === true) return false
-    await $.store.set(key, true)
-    return true
+    if (await probe($, timeoutMs, () => $.store.get(key)) === true) {
+      notes.push(warning)
+    } else {
+      problems.push(warning)
+      await probe($, timeoutMs, () => $.store.set(key, true))
+    }
   } finally {
     checkingWarnings.delete(key)
   }
 }
 
-async function checkCli($: EngineInterface, report: HealthReport, cliPath: string | undefined, run: Run) {
+async function checkCli($: EngineInterface, report: HealthReport, cliPath: unknown, run: Run) {
   const { backend, timeoutMs, problems, notes } = report
   const { minimum, tested } = CLI_SUPPORT[backend]
   let cli: Awaited<ReturnType<typeof resolveCli>>
@@ -67,13 +74,13 @@ async function checkCli($: EngineInterface, report: HealthReport, cliPath: strin
   }
   const { path: primary, version } = cli
   if (version && compareCliVersion(version, tested) > 0) {
-    const first = await probe($, timeoutMs, () => firstVersionWarning($, backend, version))
     const warning = `${backend} at ${primary} reports ${version}, newer than tested ${tested}. The bridge will still use it.`
-    if (first) problems.push(warning)
-    else if (first === undefined) notes.push(warning)
+    await reportVersionWarning($, report, version, warning)
   }
   const onPath = await probe($, timeoutMs, () => firstCliOnPath($, backend, timeoutMs))
-  if (onPath && onPath !== primary) {
+  if (onPath && onPath !== primary && cli.source === 'cliPath') {
+    notes.push(`${backend}: a different executable is first on PATH at ${onPath.replace(/[\r\n]+/g, ' ')}.`)
+  } else if (onPath && onPath !== primary) {
     const pathVersion = await probe($, timeoutMs, () => readCliVersion($, onPath, timeoutMs))
     if (!version || !pathVersion || pathVersion !== version)
       notes.push(`${backend}: first on PATH is ${cliDescription({ path: onPath, version: pathVersion, source: 'search' })}.`)

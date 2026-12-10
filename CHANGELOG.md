@@ -19,21 +19,23 @@ Unreleased.
 - **Stop review gate (off by default).** Set `reviewGate` to review the working
   tree before Claude stops. Critical or high findings, or a fail verdict,
   block the stop with untrusted-output framing. Each diff is reviewed once,
-  Esc cancels the reviewer, and two failures in a row turn the gate off for the
-  session.
+  Esc cancels the reviewer, and two reviewer failures in a row turn the gate
+  off for the session.
 - **Health check.** Each session checks the CLI, login, model catalog, legacy
   installs and the log directory. Problems appear in one toast and a log.
 - **CLI version policy.** The bridge supports Codex 0.154.0 and Antigravity
   1.5.20 or newer, and has been tested through Codex 0.172.0 and Antigravity
   1.5.28. Older CLIs are refused with an upgrade command; newer ones run with
   one warning per version. The new `cliPath` option picks the executable, and
-  every log records the CLI path and version.
+  logs record the resolved CLI path and version when available.
   ([ADR 0008](docs/decisions/0008-cli-version-policy.md))
 - A weekly CI job installs the newest Codex and Antigravity CLIs and checks
   the flags and app-server schema the bridge uses, without signing in.
 - The bridge is split into modules under `src/`, copied into each plugin.
   ([ADR 0006](docs/decisions/0006-shared-bridge-modules.md))
 - Worker CLIs are never run from relative `PATH` entries.
+- README covers Claude desktop SSH sessions: turn off the hookless `@inline`
+  plugin copies on the host so its own install runs the workers.
 - Read-only Antigravity over ACP was evaluated and does not ship: web search
   and nested subagents run without asking the client. Antigravity still
   refuses read-only parent modes.

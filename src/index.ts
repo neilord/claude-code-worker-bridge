@@ -26,7 +26,7 @@ export { runCodex, stopActiveRuns } from './process'
 export function registerBridge(on: Parameters<Register>[0], selected: Backend, options: PluginOptions) {
   const registrations = agentRegistrations(selected, options)
   const enabled = new Map(registrations.map(r => [`${selected}:${r.name}`, r.name]))
-  const cliPath = typeof options.cliPath === 'string' ? options.cliPath : ''
+  const cliPath = options.cliPath
   registerGate(on, selected, options.reviewGate, registrations.map(r => r.name), cliPath)
   // Keep ownership established by the engine even if loading the state fails.
   const discovered = new Map<string, string>()

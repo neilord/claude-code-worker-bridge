@@ -1,7 +1,7 @@
 import { CLI_SUPPORT, VERSION } from '../hooks/bridge/families'
 import { expect, test, mock } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { EngineInterface, Hook, Next, On, PluginOptions, ToolDescribeInput, ToolDescribeResult } from 'claude-code'
+import type { EngineInterface, EventOf, Hook, Next, On, PluginOptions, ToolDescribeInput, ToolDescribeResult } from 'claude-code'
 import { registerBridge } from '../hooks/bridge/index'
 import { hasWorkerHeader, REVIEW_SCHEMA, workerPrompt } from '../hooks/bridge/schema'
 
@@ -37,6 +37,7 @@ test('worker headers accept a BOM and whitespace before and between headers', ()
 })
 
 type Row = { role: 'user' | 'assistant'; text: string; meta?: true }
+type Processes = { run?: (e: EventOf['process.run']) => Awaited<ReturnType<Hook<'process.run'>>> | undefined }
 
 // The host beneath the plugin: a store, the models cache, a transcript and a
 // fake codex that answers from STREAM and records each argv. As in the engine,
@@ -47,14 +48,20 @@ function host(on: On, transcript: Row[] | null, exists: (path: string) => boolea
   const runs: { argv: readonly string[]; input?: string; cwd?: string }[] = []
   const writes = new Map<string, string>()
   const spawnPrompts: string[] = []
+  const processes: Processes = {}
+  const modelCache: { contents?: string } = { contents: MODELS }
   const env: Record<string, string | undefined> = { HOME: '/home/me' }
   on('store.get', ($, e) => ({ value: store.get(e.key) }) as never)
   on('store.set', ($, e) => (store.set(e.key, e.value), { value: undefined }) as never)
   on('env.get', ($, e) => ({ value: env[e.name] }) as never)
   on('session.cwd', () => ({ value: cwd() }) as never)
-  on('fs.read', () => ({ value: MODELS }) as never)
+  on('fs.read', () => modelCache.contents === undefined ? { deny: 'No cached catalog' } : { value: modelCache.contents })
   on('fs.write', ($, e) => (writes.set(e.path, e.text), { value: undefined }) as never)
-  on('fs.exists', ($, e) => ({ value: e.path === '/home/me/.local/bin/codex' || exists(e.path) }) as never)
+  on('fs.exists', ($, e) => ({ value: exists(e.path) }) as never)
+  on('process.run', ($, e, next) => {
+    if (e.argv[3] === 'worker-bridge-path') return { value: { exitCode: 0, stdout: `${e.argv[5]}\0`, stderr: '' } } as never
+    return processes.run?.(e) ?? next(e)
+  })
   on('session.messages', ($, e) => {
     checkTranscript()
     if (!transcript) return { deny: 'Workflow conversations are private to the loop' }
@@ -73,7 +80,7 @@ function host(on: On, transcript: Row[] | null, exists: (path: string) => boolea
     yield { stream: 'stdout' as const, text: STREAM('thread-9', `answer ${runs.length}`) }
     return { value: { code: 0, signal: null } } as never
   })
-  return { store, runs, writes, spawnPrompts, env }
+  return { store, runs, writes, spawnPrompts, env, processes, modelCache }
 }
 
 async function step($: Engine, index: number, turnId = 'turn-1') {
@@ -153,10 +160,14 @@ test('a later message to the same subagent resumes its codex thread', { options:
 
 test('the model comes from the refreshed catalog, not a stale cache, and a resume moves to it too', async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Count the files.' }]
-  const { runs } = host(on, transcript)
+  const { runs, processes } = host(on, transcript)
   let catalog = { exitCode: 0, stdout: JSON.stringify({ models: [{ slug: 'gpt-6.2-sol', visibility: 'list' }] }) }
   const asked: string[] = []
-  on('process.run', ($, e) => (asked.push(e.argv.slice(1).join(' ')), { value: { ...catalog, stderr: '' } }) as never)
+  processes.run = e => {
+    if (e.argv[1] !== 'debug') return
+    asked.push(e.argv.slice(1).join(' '))
+    return { value: { ...catalog, stderr: '' } } as never
+  }
   const spawned = await $.agent.spawn({ subagentType: 'codex:sol', prompt: 'Count the files.' } as never)
   expect(spawned.model).toBe('gpt-6.2-sol')
   await step($, 0)
@@ -194,9 +205,9 @@ test('a resumed Codex thread retains its spawn permission mode', { options: { co
 // worktree Codex made, `dirty` says whether the run left changes in it.
 const WT = '/home/me/.codex/worktrees/ab12/repo'
 
-function worktreeHost(on: On, state: { dirty: boolean; exists: boolean }, missingBase = false, permissionMode = 'default') {
+function worktreeHost(processes: Processes, state: { dirty: boolean; exists: boolean }, missingBase = false, permissionMode = 'default') {
   const git: string[] = []
-  on('process.run', ($, e) => {
+  processes.run = e => {
     const a = e.argv
     const out = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '' } }) as never
     if (a[0] === 'find') return out('/home/me/.codex/sessions/2026/10/10/rollout-x-thread-9.jsonl\n')
@@ -212,7 +223,7 @@ function worktreeHost(on: On, state: { dirty: boolean; exists: boolean }, missin
       return out('')
     }
     return out('', 1)
-  })
+  }
   const spawn = ($: Engine, prompt: string) => $.agent.spawn({
     subagentType: 'codex:sol', prompt, cwd: '/src/repo', permissionMode,
     isolation: 'worktree', workflow: WORKFLOW,
@@ -223,8 +234,8 @@ function worktreeHost(on: On, state: { dirty: boolean; exists: boolean }, missin
 test('worktree isolation: an unchanged worktree is removed, a changed one kept and named, a follow-up resumes inside it', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Look around.' }]
   const state = { dirty: false, exists: true }
-  const { runs } = host(on, transcript, path => path === WT && state.exists)
-  const { git, spawn } = worktreeHost(on, state)
+  const { runs, processes } = host(on, transcript, path => path === WT && state.exists)
+  const { git, spawn } = worktreeHost(processes, state)
   await spawn($, 'Look around.')
 
   const first = await step($, 0)
@@ -249,12 +260,12 @@ test('Agent passes reviewed input unchanged and resumes in the engine worktree',
   const transcript: Row[] = [{ role: 'user', text: 'Write a marker.' }]
   let cwd = '/src/repo'
   let exists = true
-  const { runs, store } = host(on, transcript, path => path === worktree && exists, undefined, undefined, () => cwd)
+  const { runs, store, processes } = host(on, transcript, path => path === worktree && exists, undefined, undefined, () => cwd)
   const git: string[][] = []
-  on('process.run', ($, e) => {
+  processes.run = e => {
     if (e.argv[0] === 'git') git.push([...e.argv])
     return { value: { exitCode: 0, stdout: e.argv[0] === 'git' ? 'base1\n' : MODELS, stderr: '' } } as never
-  })
+  }
   const input = {
     tool: 'Agent', subagent_type: 'codex:sol', description: 'Write marker',
     prompt: 'Write a marker.', isolation: 'worktree', model: 'haiku', effort: 'low',
@@ -423,7 +434,7 @@ test('a session offering the SubagentHandback tool gets the report through it on
 test('an interrupted worktree run stores its thread and directory before yielding, then resumes there', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Long command.' }]
   const runs: any[] = []
-  const { store } = host(on, transcript, path => path === WT, async function* (e) {
+  const { store, processes } = host(on, transcript, path => path === WT, async function* (e) {
     runs.push(e)
     if (runs.length === 1) {
       yield { stream: 'stdout' as const, text: JSON.stringify({ type: 'thread.started', thread_id: 'thread-9' }) + '\n' + JSON.stringify({ type: 'item.started', item: { type: 'command_execution', command: 'sleep 745' } }) + '\n' }
@@ -432,7 +443,7 @@ test('an interrupted worktree run stores its thread and directory before yieldin
     yield { stream: 'stdout' as const, text: STREAM('thread-9', 'memory retained') }
     return { value: { code: 0, signal: null } } as never
   })
-  const { git, spawn } = worktreeHost(on, { dirty: false, exists: true })
+  const { git, spawn } = worktreeHost(processes, { dirty: false, exists: true })
   await spawn($, 'Long command.')
   const stream = $.turn.step({ turnId: 'turn-1', index: 0, model: 'claude', messageCount: 1, agentId: 'agent-1' })
   expect((await stream.next()).value).toEqual({ kind: 'thinking', index: 0, text: '$ sleep 745 (running)\n' })
@@ -476,8 +487,8 @@ test('a thread retains its initial session directory when a later default direct
 
 test('a worktree directory is persisted even before rollout Git metadata is available', { options: { codexBackend: 'exec' } }, async ($, on) => {
   const transcript: Row[] = [{ role: 'user', text: 'Look around.' }]
-  const { runs, store } = host(on, transcript, path => path === WT)
-  const { spawn } = worktreeHost(on, { dirty: true, exists: true }, true)
+  const { runs, store, processes } = host(on, transcript, path => path === WT)
+  const { spawn } = worktreeHost(processes, { dirty: true, exists: true }, true)
   await spawn($, 'Look around.')
   const stream = $.turn.step({ turnId: 'turn-1', index: 0, model: 'claude', messageCount: 1, agentId: 'agent-1' })
   await stream.next()
@@ -494,7 +505,7 @@ test('same-step follow-ups resume the new thread inside its worktree and settle 
   const transcript: Row[] = [{ role: 'user', text: 'Look around.' }]
   const state = { dirty: false, exists: true }, runs: any[] = []
   let git: string[] = []
-  host(on, transcript, path => path === WT && state.exists, async function* (e) {
+  const { processes } = host(on, transcript, path => path === WT && state.exists, async function* (e) {
     runs.push(e)
     if (runs.length === 1) {
       await $.session.receive({ agentId: 'agent-1', origin: { kind: 'coordinator' }, text: 'Make a change.' })
@@ -507,7 +518,7 @@ test('same-step follow-ups resume the new thread inside its worktree and settle 
     return { value: { code: 0, signal: null } } as never
   })
   on('session.receive', ($, e) => ({ text: e.text }))
-  const wt = worktreeHost(on, state, false, 'bypassPermissions'); git = wt.git
+  const wt = worktreeHost(processes, state, false, 'bypassPermissions'); git = wt.git
   await wt.spawn($, 'Look around.')
   const { result } = await step($, 0)
   expect(runs.length).toBe(2)
@@ -654,13 +665,13 @@ test('a plain Codex Agent returns schema JSON as text, hands it back on re-ask, 
   const prompt = `Worker output schema: ${SCHEMA}\n\nReturn ok.`
   const transcript: Row[] = [{ role: 'user', text: prompt }]
   const runs: { argv: string[]; input?: string }[] = []
-  const { writes } = host(on, transcript, undefined, async function* (run) {
+  const { writes, processes } = host(on, transcript, undefined, async function* (run) {
     runs.push(run)
     const answer = run.argv.includes('--output-schema') ? '{ "ok": true }' : 'plain follow-up'
     yield { stream: 'stdout', text: STREAM('thread-9', answer) }
     return { value: { code: 0, signal: null } }
   })
-  on('process.run', ($, e) => ({ value: { exitCode: 0, stdout: e.argv[0] === 'mktemp' ? '/tmp/schema-agent\n' : MODELS, stderr: '' } }) as never)
+  processes.run = e => ({ value: { exitCode: 0, stdout: e.argv[0] === 'mktemp' ? '/tmp/schema-agent\n' : MODELS, stderr: '' } }) as never
   await $.agent.spawn({ subagentType: 'codex:sol', prompt } as never)
 
   expect((await step($, 0)).result).toMatchObject({ answer: '{"ok":true}', toolUses: [] })
@@ -693,7 +704,7 @@ test('a malformed plain Codex schema is denied before the worker spawns', async 
 test('Codex reviews use hardened exec in every writable mode and accept an explicit findings override', { options: { codexBackend: 'auto' } }, async ($, on) => {
   const transcript: Row[] = []
   const runs: { argv: string[]; input?: string }[] = []
-  const { writes, env } = host(on, transcript, undefined, async function* (run) {
+  const { writes, env, processes } = host(on, transcript, undefined, async function* (run) {
     runs.push(run)
     const answer = run.argv.includes('--output-schema') ? runs.length === 3 ? '{"ok":true}' : '{"verdict":"pass","findings":[]}' : 'Plain review follow-up.'
     yield { stream: 'stdout', text: STREAM('thread-9', answer) }
@@ -702,10 +713,10 @@ test('Codex reviews use hardened exec in every writable mode and accept an expli
   const logPath = '/home/me/.claude/worker-bridge-logs/codex-bridge-agent-1.fixture.log'
   let schemas = 0
   env.CLAUDE_WORKER_BYPASS_PERMISSIONS = '1'
-  on('process.run', ($, e) => {
+  processes.run = e => {
     const stdout = e.argv[0] === 'mktemp' ? `/tmp/review-${++schemas}\n` : e.argv[3] === 'worker-bridge-log' ? `${logPath}\n` : MODELS
     return { value: { exitCode: 0, stdout, stderr: '' } } as never
-  })
+  }
   for (const permissionMode of ['default', 'auto', 'bypassPermissions']) {
     const adversarial = permissionMode === 'bypassPermissions'
     const review = adversarial ? 'adversarial' : 'standard'
@@ -742,7 +753,7 @@ test('Codex submits Workflow structured output on a new thread and on resume', a
   const transcript: Row[] = []
   const argv: string[][] = []
   const inputs: (string | undefined)[] = []
-  const { writes, spawnPrompts } = host(on, transcript, undefined, async function* (run) {
+  const { writes, spawnPrompts, processes } = host(on, transcript, undefined, async function* (run) {
     argv.push(run.argv)
     inputs.push(run.input)
     yield { stream: 'stdout' as const, text: STREAM('thread-9', '{"ok":true}') }
@@ -750,12 +761,12 @@ test('Codex submits Workflow structured output on a new thread and on resume', a
   })
   const removed: string[] = []
   let created = 0
-  on('process.run', ($, e) => {
+  processes.run = e => {
     let stdout = MODELS
     if (e.argv[0] === 'mktemp') stdout = `/tmp/schema-${++created}\n`
     if (e.argv[0] === 'rm') removed.push(e.argv.at(-1)!)
     return { value: { exitCode: 0, stdout, stderr: '' } } as never
-  })
+  }
   await $.agent.spawn({
     subagentType: 'codex:sol',
     prompt: `Worker output schema: ${SCHEMA}\n\nReturn ok.`,
@@ -782,16 +793,16 @@ test('Codex submits Workflow structured output on a new thread and on resume', a
 
 test('a Workflow whose tool list and transcript hide StructuredOutput submits JSON on the engine re-ask', async ($, on) => {
   const argv: string[][] = []
-  const { writes } = host(on, null, undefined, async function* (run) {
+  const { writes, processes } = host(on, null, undefined, async function* (run) {
     argv.push(run.argv)
     const answer = argv.length === 1 ? 'ok=true and note="fixture"' : '{"json":"{\\"ok\\":true,\\"note\\":\\"fixture\\"}"}'
     yield { stream: 'stdout' as const, text: STREAM('thread-9', answer) }
     return { value: { code: 0, signal: null } } as never
   })
   on('tool.list', () => ({ value: [] }))
-  on('process.run', ($, e) => ({
+  processes.run = e => ({
     value: { exitCode: 0, stdout: e.argv[0] === 'mktemp' ? '/tmp/schema-envelope\n' : MODELS, stderr: '' },
-  }) as never)
+  }) as never
   await $.agent.spawn({ subagentType: 'codex:sol', prompt: 'Return ok=true and note="fixture".', workflow: WORKFLOW } as never)
   expect((await step($, 0)).result.answer).toBe('ok=true and note="fixture"')
   const { result } = await step($, 1)
@@ -816,14 +827,14 @@ test('a malformed Workflow schema header is refused at spawn', async ($, on) => 
 })
 
 test('closing a Codex schema stream removes its temporary schema file', async ($, on) => {
-  const { writes } = host(on, [])
+  const { writes, processes } = host(on, [])
   const removed: string[] = []
-  on('process.run', ($, e) => {
+  processes.run = e => {
     let stdout = MODELS
     if (e.argv[0] === 'mktemp') stdout = '/tmp/schema-cancel\n'
     if (e.argv[0] === 'rm') removed.push(e.argv.at(-1)!)
     return { value: { exitCode: 0, stdout, stderr: '' } } as never
-  })
+  }
   await $.agent.spawn({
     subagentType: 'codex:sol',
     prompt: `Worker output schema: ${SCHEMA}\n\nReturn ok.`,
@@ -855,8 +866,8 @@ test('a worker hook exception returns a text error without calling the Claude st
 })
 
 test('an exec Workflow uses a Codex-managed worktree and takes effort from its step', { options: { codexBackend: 'exec' } }, async ($, on) => {
-  const { runs } = host(on, [], path => path === WT)
-  worktreeHost(on, { dirty: true, exists: true })
+  const { runs, processes } = host(on, [], path => path === WT)
+  worktreeHost(processes, { dirty: true, exists: true })
   await $.agent.spawn({
     subagentType: 'codex:sol', prompt: 'Read.', permissionMode: 'default', workflow: WORKFLOW, isolation: 'worktree',
   } as never)
@@ -868,10 +879,10 @@ test('an exec Workflow uses a Codex-managed worktree and takes effort from its s
 
 test('a typed Workflow runs in the engine worktree when the step exposes it', { options: { codexBackend: 'exec' } }, async ($, on) => {
   let cwd = '/src/repo'
-  const { runs } = host(on, [], undefined, undefined, undefined, () => cwd)
-  on('process.run', ($, e) => ({
+  const { runs, processes } = host(on, [], undefined, undefined, undefined, () => cwd)
+  processes.run = e => ({
     value: { exitCode: 0, stdout: e.argv[0] === 'mktemp' ? '/tmp/engine-worktree-schema\n' : MODELS, stderr: '' },
-  }) as never)
+  }) as never
   await $.agent.spawn({
     subagentType: 'codex:sol', permissionMode: 'default', workflow: WORKFLOW,
     prompt: `Worker output schema: ${SCHEMA}\nReturn ok.`,
@@ -896,7 +907,7 @@ test('Codex relays optional object properties and bounds schema retries in a wit
   const brief = `Worker output schema: ${JSON.stringify(schema)}\nReturn ok.`
   const rows: Row[] = [{ role: 'user', text: brief }]
   const inputs: string[] = []
-  const { writes } = host(on, rows, undefined, async function* (run) {
+  const { writes, processes } = host(on, rows, undefined, async function* (run) {
     inputs.push(run.input)
     yield {
       stream: 'stdout' as const,
@@ -904,9 +915,9 @@ test('Codex relays optional object properties and bounds schema retries in a wit
     }
     return { value: { code: 0, signal: null } } as never
   })
-  on('process.run', ($, e) => ({
+  processes.run = e => ({
     value: { exitCode: 0, stdout: e.argv[0] === 'mktemp' ? '/tmp/schema-fixture\n' : MODELS, stderr: '' },
-  }) as never)
+  }) as never
   await $.agent.spawn({ subagentType: 'codex:sol', prompt: '(withheld: private workflow)', workflow: WORKFLOW } as never)
   expect((await step($, 0)).result.answer).toContain('did not return a structured JSON object')
   expect(inputs).toEqual(['Return ok.'])
@@ -938,12 +949,57 @@ test('Codex refuses schema keywords with unsupported strict semantics before spa
 
 const PIN = '/fixture/custom cli/codex'
 
+test('Codex spawn uses its family default after a bounded catalog timeout', async ($, on) => {
+  const { processes, modelCache } = host(on, [])
+  const catalogTimeouts: (number | undefined)[] = []
+  delete modelCache.contents
+  processes.run = e => {
+    if (e.argv[1] !== 'debug') return
+    catalogTimeouts.push(e.init?.timeoutMs)
+    return { deny: 'Mock model catalog timed out' }
+  }
+  const result = await $.agent.spawn({ subagentType: 'codex:sol', prompt: 'Read the fixture.' } as never)
+  expect(result.model).toBe('gpt-6.1-sol')
+  expect(catalogTimeouts).toEqual([5000])
+})
+
+test('Codex spawn retries a timed-out version probe and refuses the old CLI it finds', { options: { cliPath: PIN } }, async ($, on) => {
+  const { spawnPrompts, processes } = host(on, [])
+  let versionProbes = 0
+  processes.run = e => {
+    if (e.argv[3] === 'worker-bridge-cli-path') return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    if (e.argv[1] !== '--version') return
+    expect(e.init?.timeoutMs).toBe(3000)
+    if (++versionProbes === 1) return { deny: 'Mock version probe timed out' }
+    return { value: { exitCode: 0, stdout: 'codex-cli 0.0.1', stderr: '' } } as never
+  }
+  const input = { subagentType: 'codex:sol', prompt: 'Read the fixture.' } as never
+  expect((await $.agent.spawn(input)).deny).toBeUndefined()
+  expect((await $.agent.spawn(input)).deny).toContain(`Minimum required is ${CLI_SUPPORT.codex.minimum}`)
+  expect(versionProbes).toBe(2)
+  expect(spawnPrompts).toEqual(['Read the fixture.'])
+})
+
+test('Codex spawn refuses a non-string cliPath before searching', async () => {
+  // Bypass manifest validation to test the bridge's own guard.
+  let spawn!: Hook<'agent.spawn'>
+  const on = ((name: string, hook: Hook<'agent.spawn'>) => {
+    if (name === 'agent.spawn') spawn = hook
+    return { catch() {} }
+  }) as On
+  registerBridge(on, 'codex', { cliPath: false })
+  const engine = {} as EngineInterface
+  const next = (() => { throw new Error('Unexpected spawn') }) as unknown as Next<'agent.spawn'>
+  await expect(spawn(engine, { subagentType: 'codex:sol', prompt: 'Read the fixture.' } as never, next))
+    .rejects.toThrow('cliPath must be an absolute path to an executable file')
+})
+
 test('Codex runs cliPath even when newer than tested and records the resolved version', { options: { codexBackend: 'exec', cliPath: PIN } }, async ($, on) => {
   const version = '2.10.0'
   let versionProbes = 0
-  const { runs, writes } = host(on, [{ role: 'user', text: 'Read the fixture.' }])
+  const { runs, writes, processes } = host(on, [{ role: 'user', text: 'Read the fixture.' }])
   const log = '/home/me/.claude/worker-bridge-logs/codex-bridge-agent-1.fixture.log'
-  on('process.run', ($, e, next) => {
+  processes.run = e => {
     const { argv } = e
     if (argv[3] === 'worker-bridge-log') return { value: { exitCode: 0, stdout: log, stderr: '' } } as never
     if (argv[3] === 'worker-bridge-cli-path') {
@@ -959,8 +1015,7 @@ test('Codex runs cliPath even when newer than tested and records the resolved ve
       expect(argv[0]).toBe(PIN)
       return { value: { exitCode: 0, stdout: MODELS, stderr: '' } } as never
     }
-    return next(e)
-  })
+  }
   await $.agent.spawn({ subagentType: 'codex:sol', permissionMode: 'default', prompt: 'Read the fixture.' } as never)
   expect((await step($, 0)).result.answer).toContain('answer 1')
   expect(runs[0]?.argv[0]).toBe(PIN)
@@ -972,14 +1027,14 @@ for (const [name, version, validationExit, expected] of [
   ['invalid cliPath', '2.10.0', 1, 'must be an absolute path to an executable file'],
   ['old CLI', '0.0.1', 0, 'npm install -g @openai/codex@latest'],
   ['unreadable version', 'unavailable', 0, undefined],
+  ['source build', '0.0.0', 0, undefined],
 ] as const) {
   test(`Codex launch checks ${name}`, { options: { codexBackend: 'exec', cliPath: PIN } }, async ($, on) => {
-    const { runs } = host(on, [{ role: 'user', text: 'Read the fixture.' }])
-    on('process.run', ($, e, next) => {
+    const { runs, processes } = host(on, [{ role: 'user', text: 'Read the fixture.' }])
+    processes.run = e => {
       if (e.argv[3] === 'worker-bridge-cli-path') return { value: { exitCode: validationExit, stdout: '', stderr: '' } } as never
       if (e.argv[1] === '--version') return { value: { exitCode: 0, stdout: version, stderr: '' } } as never
-      return next(e)
-    })
+    }
     const spawned = await $.agent.spawn({ subagentType: 'codex:sol', permissionMode: 'default', prompt: 'Read the fixture.' } as never)
     if (expected) {
       expect(spawned.deny).toContain(PIN)

@@ -2,8 +2,14 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-codex_bin=${CODEX_BIN:-$(command -v codex)}
-agy_bin=${AGY_BIN:-$(command -v agy)}
+codex_bin=${CODEX_BIN:-$(command -v codex)} || {
+  echo 'Codex CLI (codex) was not found on PATH. Install it or set CODEX_BIN.' >&2
+  exit 1
+}
+agy_bin=${AGY_BIN:-$(command -v agy)} || {
+  echo 'Antigravity CLI (agy) was not found on PATH. Install it or set AGY_BIN.' >&2
+  exit 1
+}
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/home"

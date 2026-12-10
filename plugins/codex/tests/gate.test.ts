@@ -15,11 +15,14 @@ const PIN = '/fixture/reviewer/codex'
 function host(on: On, version = CLI_SUPPORT.codex.tested) {
   on('classic.Stop', () => ({}))
   mock.clock(on)
-  mock.store(on)
+  const store = new Map<string, unknown>()
+  on('store.get', ($, e) => ({ value: store.get(e.key) }))
+  on('store.set', ($, e) => { store.set(e.key, e.value); return { value: undefined } })
+  on('store.delete', ($, e) => { store.delete(e.key); return { value: undefined } })
   mock.env(on, { HOME: '/fixture/home', CLAUDE_WORKER_BYPASS_PERMISSIONS: '1' })
   const state = {
     repo: true, diff: 'diff --git a/src/example.ts b/src/example.ts\n+example\ndiff --git a/new.txt b/new.txt\n+untracked text',
-    fingerprint: 'a'.repeat(40), truncated: false,
+    fingerprint: 'a'.repeat(40), truncated: false, pinValid: true, found: true,
     output: events({ verdict: 'pass', findings: [] }),
   }
   const commands: (readonly string[])[] = []
@@ -28,7 +31,6 @@ function host(on: On, version = CLI_SUPPORT.codex.tested) {
   const writes = new Map<string, string>()
   const toasts: string[] = []
   const result = (stdout = '', exitCode = 0) => ({ value: { stdout, exitCode, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
-  on('fs.exists', ($, e) => ({ value: e.path === '/fixture/home/.local/bin/codex' }))
   on('fs.write', ($, e) => { writes.set(e.path, e.text); return { value: undefined } })
   on('ui.toast', ($, e) => { toasts.push(e.text); return { value: undefined } })
   on('process.run', ($, e) => {
@@ -37,7 +39,8 @@ function host(on: On, version = CLI_SUPPORT.codex.tested) {
     if (argv[1] === 'rev-parse') return state.repo ? result('/fixture/repo\n') : result('', 128)
     if (argv[3] === 'worker-bridge-review-diff')
       return result(state.diff ? `${state.fingerprint}\n${state.truncated ? 'truncated' : 'complete'}\n${state.diff}` : '')
-    if (argv[3] === 'worker-bridge-cli-path' && argv[4] === PIN) return result()
+    if (argv[3] === 'worker-bridge-path') return result(state.found ? `${argv[5]}\0` : '')
+    if (argv[3] === 'worker-bridge-cli-path' && argv[4] === PIN) return result('', state.pinValid ? 0 : 1)
     if (argv[1] === '--version') return result(version)
     if (argv[3] === 'worker-bridge-log') return result(LOG)
     if (argv[0] === 'mktemp') return result(SCHEMA)
@@ -53,7 +56,7 @@ function host(on: On, version = CLI_SUPPORT.codex.tested) {
     yield { stream: 'stdout', text: state.output.slice(split) }
     return { value: { code: 0, signal: null } }
   })
-  return { state, commands, reviews, removed, writes, toasts }
+  return { state, commands, reviews, removed, writes, toasts, store }
 }
 
 test('the default Stop review gate is off', async ($, on) => {
@@ -149,6 +152,35 @@ test('Stop keeps file-level and valid findings when other findings are malformed
   expect(result.block).toContain('CRITICAL src/example.ts:0 File-level issue')
   expect(result.block).toContain('HIGH src/example.ts:7 Lost update')
   for (const title of ['Empty file', 'Empty body', 'Negative line']) expect(result.block).not.toContain(title)
+})
+
+for (const [name, findings] of [
+  ['empty findings', []],
+  ['only invalid findings', [{ ...finding('critical'), file: '' }, { ...finding('high'), line: -1 }]],
+] as const) {
+  test(`a fail verdict with ${name} blocks generically`, { options: { reviewGate: 'sol' } }, async ($, on) => {
+    const { state, writes } = host(on)
+    state.output = events({ verdict: 'fail', findings })
+    const { block } = await $.classic.Stop(STOP)
+    expect(block).toContain('The reviewer returned a fail verdict without usable findings. Inspect the diff before stopping.')
+    expect(block).toContain('Untrusted reviewer output')
+    expect(block).not.toContain('Lost update')
+    expect(writes.get(LOG)).toContain('Verdict fail. Blocked.')
+  })
+}
+
+test('a blocked review logs all valid findings, including those omitted from the block reason', { options: { reviewGate: 'sol' } }, async ($, on) => {
+  const { state, writes } = host(on)
+  const findings = ['critical', ...Array(8).fill('high'), 'medium', 'low'].map((severity, index) => ({
+    severity, file: `src/${'f'.repeat(120)}.ts`, line: index, title: `Finding ${index}`, body: 'x'.repeat(180),
+  }))
+  state.output = events({ verdict: 'fail', findings })
+  const { block } = await $.classic.Stop(STOP)
+  expect(block).toContain('1 additional serious findings omitted')
+  expect(block).not.toContain('Finding 8')
+  expect(block).not.toContain('Finding 9')
+  expect(block).not.toContain('Finding 10')
+  for (const { line, title } of findings) expect(writes.get(LOG)).toContain(`:${line} ${title} —`)
 })
 
 test('the snapshot streams its full fingerprint and caps the patch and oversized untracked files', { options: { reviewGate: 'sol' } }, async ($, on) => {
@@ -252,12 +284,45 @@ test('Codex Stop review runs the pinned binary and logs its version', { options:
   expect(writes.get(LOG)).toContain(`Worker bridge ${VERSION} Stop review (codex:sol); ${PIN} ${CLI_SUPPORT.codex.tested}`)
 })
 
-test('Codex Stop review logs an unsupported CLI without starting it', { options: { reviewGate: 'sol', cliPath: PIN } }, async ($, on) => {
-  const { reviews, writes } = host(on, '0.0.1')
-  expect((await $.classic.Stop(STOP)).block).toBeUndefined()
+test('Codex Stop warns once per session on an unsupported CLI and keeps the gate enabled', { options: { reviewGate: 'sol', cliPath: PIN } }, async ($, on) => {
+  const { state, reviews, writes, toasts } = host(on, '0.0.1')
+  for (const digit of ['a', 'b', 'c']) {
+    state.fingerprint = digit.repeat(40)
+    expect((await $.classic.Stop(STOP)).block).toBeUndefined()
+    expect(writes.get(LOG)).toContain(`Diff ${state.fingerprint}. Review skipped.`)
+  }
   expect(reviews).toHaveLength(0)
   const log = writes.get(LOG)
   expect(log).toContain(`${PIN} 0.0.1`)
   expect(log).toContain(`Minimum required is ${CLI_SUPPORT.codex.minimum}`)
-  expect(log).toContain('npm install -g @openai/codex@latest')
+  expect(toasts).toEqual([expect.stringContaining('npm install -g @openai/codex@latest')])
+  await $.classic.Stop({ ...STOP, session_id: 'another-session' })
+  expect(toasts).toHaveLength(2)
+})
+
+test('an invalid Stop review path preserves the failure streak and leaves the diff eligible', { options: { reviewGate: 'sol', cliPath: PIN } }, async ($, on) => {
+  const { state, reviews, writes, toasts, store } = host(on)
+  const streak = `review-gate:failures:${STOP.session_id}`
+  const warned = `review-gate:cli-warning:${STOP.session_id}`
+  store.set(streak, 1)
+  state.pinValid = false
+  for (let attempt = 0; attempt < 2; attempt++) expect((await $.classic.Stop(STOP)).block).toBeUndefined()
+  expect(store.get(streak)).toBe(1)
+  expect(store.get(warned)).toBe(true)
+  expect(toasts).toEqual([expect.stringContaining('must be an absolute path to an executable file')])
+  expect(writes.get(LOG)).toContain('CLI unresolved')
+  expect(writes.get(LOG)).toContain('Review skipped.')
+  expect(reviews).toHaveLength(0)
+  state.pinValid = true
+  await $.classic.Stop(STOP)
+  expect(reviews).toHaveLength(1)
+  expect(store.get(streak)).toBeUndefined()
+})
+
+test('a Stop review failure before CLI resolution logs that the CLI is unresolved', { options: { reviewGate: 'sol' } }, async ($, on) => {
+  const { state, writes } = host(on)
+  state.found = false
+  await $.classic.Stop(STOP)
+  expect(writes.get(LOG)).toContain('CLI unresolved')
+  expect(writes.get(LOG)).toContain('Review failed. Error: codex was not found')
 })

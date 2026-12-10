@@ -20,13 +20,16 @@ function host(on: On, rows: Row[], hold = false, check?: (e: any, store: Map<str
     }),
   }) as never)
   on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/me' : undefined }) as never)
-  on('fs.exists', ($, e) => ({ value: e.path === '/home/me/.local/bin/codex' }) as never)
   on('fs.write', ($, e) => (logs.push(e.text), { value: undefined }) as never)
   on('session.receive', ($, e) => { deliveries.push(e); return { text: e.text } })
   on('session.messages', ($, e) => ({ value: e.as === 'api' ? api : rows.map(r => ({ ...r, toolUses: [] })) }) as never)
-  on('process.run', ($, e) => ({
-    value: { exitCode: 0, stdout: e.argv[3] === 'worker-bridge-log' ? `${e.argv[4]}/${e.argv[5]}.fixture.log` : '{"models":[]}', stderr: '' },
-  }) as never)
+  on('process.run', ($, e) => {
+    const { argv } = e
+    let stdout = '{"models":[]}'
+    if (argv[3] === 'worker-bridge-path') stdout = `${argv[5]}\0`
+    if (argv[3] === 'worker-bridge-log') stdout = `${argv[4]}/${argv[5]}.fixture.log`
+    return { value: { exitCode: 0, stdout, stderr: '' } } as never
+  })
   on('process.spawn', async function* ($, e) {
     check?.(e, store)
     started()
@@ -71,7 +74,7 @@ test('mid-run receive wakes thinking and the same step runs queued messages in o
   rows.push({ role: 'assistant', text: 'old answer' })
   await drain(turn($, id, 1))
   expect(h.runs.length).toBe(2)
-  expect(h.logs.join('\n')).toContain('re-asked; messageCount 1')
+  expect(h.logs.join('\n')).toContain('CLI not invoked; step 1; re-asked; messageCount 1')
 })
 
 test('SendMessage resolves a running worker by name and ID and consumes each delivery once', async ($, on) => {

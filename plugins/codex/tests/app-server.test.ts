@@ -77,7 +77,7 @@ function host(on: On, options: FixtureOptions = {}) {
   on('session.messages', ($, e) => ({ value: e.as === 'api'
     ? rows.map(r => ({ role: r.role, content: [{ type: 'text', text: r.text }] }))
     : rows.map(r => ({ ...r, toolUses: [] })) }) as never)
-  on('fs.exists', ($, e) => ({ value: e.path === '/fixture/home/.local/bin/codex' || e.path === worktree }))
+  on('fs.exists', ($, e) => ({ value: e.path === worktree }))
   on('fs.write', ($, e) => {
     expect(e.path.endsWith('.log')).toBe(true)
     logs.push(e.text)
@@ -89,6 +89,7 @@ function host(on: On, options: FixtureOptions = {}) {
     const result = (stdout = '', exitCode = 0) => ({
       value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
     })
+    if (argv[3] === 'worker-bridge-path') return result(`${argv[5]}\0`)
     if (argv[3] === 'worker-bridge-log') {
       logCommands.push(argv[2]!)
       return result(`${ROOT}/codex-bridge-app-agent.fixture.log\n`)

@@ -131,6 +131,30 @@ object. Copy `~/.config/worker-bridge/guide.md` too if you use a personal
 worker guide. The worker CLIs are separate installs: Codex and Antigravity
 update through their own installers.
 
+### Claude desktop SSH sessions
+
+In an SSH session, the desktop app copies the plugins installed on your local
+machine to the host and loads them as `<name>@inline` without their hooks
+([anthropics/claude-code#83643](https://github.com/anthropics/claude-code/issues/83643)).
+If the host also has Worker Bridge, the hookless copies can replace its workers,
+and the session reports that `agy` runs without hooks on the server.
+
+Install Worker Bridge and the Codex and Antigravity CLIs on the host, then turn
+off the inline copies in the host's `~/.claude/settings.json`:
+
+```json
+{
+  "enabledPlugins": {
+    "worker-bridge@inline": false,
+    "codex@inline": false,
+    "agy@inline": false,
+    "conductor@inline": false
+  }
+}
+```
+
+Workers then run on the host with its CLIs and sign-ins.
+
 ### Migrating from 0.6.0
 
 0.6.0 used the `codex-subagents` marketplace. Switch the marketplace before
