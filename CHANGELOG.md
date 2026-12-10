@@ -2,7 +2,7 @@
 
 ## 0.8.0
 
-Unreleased.
+Released 2026-12-10.
 
 - **Codex app-server.** Codex workers run on `codex app-server` by default. A
   mid-run `SendMessage` steers the running turn instead of waiting for a
