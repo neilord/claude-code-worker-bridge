@@ -156,10 +156,17 @@ test('Codex logs a different first PATH copy without a toast', async () => {
   expect(toasts).toEqual([])
 })
 
-test('Codex checks both login exit status and login text', async () => {
-  for (const failure of [{ ...OK, exitCode: 1, stdout: 'Logged in' }, { ...OK, stdout: 'Not logged in' }]) {
-    const { $ } = fixture({ run: argv => argv[1] === 'login' ? failure : undefined })
-    expect((await checkHealth($, 'codex')).problems).toEqual([expect.stringContaining('Codex login')])
+test('Codex retries login and checks both exit status and login text', async () => {
+  for (const [failure, message] of [
+    [{ ...OK, exitCode: 1, stdout: 'Logged in' }, 'codex login status failed (exit 1). See the health log.'],
+    [{ ...OK, stdout: 'Not logged in' }, 'codex login status did not confirm sign-in (exit 0). Sign in with codex login.'],
+  ] as const) {
+    const { $, runs, logs } = fixture({ run: argv => argv[1] === 'login' ? failure : undefined })
+    const report = await checkHealth($, 'codex')
+    expect(report.problems).toEqual([message])
+    expect(runs.filter(({ argv }) => argv[1] === 'login')).toHaveLength(2)
+    await reportHealth($, report)
+    expect(logs[0]).toContain(`codex login status attempt 2: exit ${failure.exitCode} after`)
   }
 })
 
@@ -169,11 +176,43 @@ test('Codex distinguishes a missing default family from a failed catalog', async
   })
   expect((await checkHealth(missing.$, 'codex')).problems).toEqual([expect.stringContaining('no visible model for codex:sol')])
   const invalid = fixture({ run: argv => argv[1] === 'debug' ? { ...OK, stdout: '{' } : undefined })
-  expect((await checkHealth(invalid.$, 'codex')).problems).toEqual([expect.stringContaining('did not return its model catalog')])
+  expect((await checkHealth(invalid.$, 'codex')).problems).toEqual(['codex debug models returned no valid model catalog (exit 0). See the health log.'])
+  expect(invalid.runs.filter(({ argv }) => argv[1] === 'debug')).toHaveLength(2)
   const listed = fixture({
     run: argv => argv[1] === 'debug' ? { ...OK, stdout: '{"models":[{"slug":"gpt-6.1-sol","visibility":"list"}]}' } : undefined,
   })
   expect((await checkHealth(listed.$, 'codex')).problems).toEqual([])
+})
+
+test('Codex retries the catalog and login independently and accepts recovery', async () => {
+  const attempts = { login: 0, debug: 0 }
+  const { $, logs, toasts } = fixture({ run: argv => {
+    const command = argv[1]
+    if ((command === 'login' || command === 'debug') && attempts[command]++ === 0)
+      return { ...OK, exitCode: 1, stderr: 'Temporary failure' }
+  } })
+  const report = await checkHealth($, 'codex')
+  await reportHealth($, report)
+  expect(report.problems).toEqual([])
+  expect(attempts).toEqual({ login: 2, debug: 2 })
+  expect(logs[0]).not.toContain('Temporary failure')
+  expect(toasts).toEqual([])
+})
+
+test('Codex logs both failed account checks and shows one problem in the toast', async () => {
+  const { $, logs, toasts } = fixture({ run: argv => {
+    if (argv[1] === 'login') throw new Error('process timed out')
+    if (argv[1] === 'debug') return { ...OK, exitCode: 1, stderr: 'HTTP 401 Unauthorized' }
+  } })
+  const report = await checkHealth($, 'codex')
+  expect(report.problems).toEqual([
+    'codex login status timed out. See the health log.',
+    'codex debug models failed (exit 1). Sign in with codex login.',
+  ])
+  await reportHealth($, report)
+  expect(logs[0]).toContain('codex login status attempt 2: timed out after')
+  expect(logs[0]).toContain('stderr: "HTTP 401 Unauthorized"; stdout: ""')
+  expect(toasts).toEqual([`${report.problems[0]}\nBridge log at ${LOG}`])
 })
 
 test('Codex detects legacy installations and registrations independently', async () => {
@@ -195,7 +234,7 @@ test('Codex accepts an absent log directory and diagnoses bad modes and file typ
     expect((await checkHealth(fixture(opts).$, 'codex')).problems).toEqual([expect.stringContaining('with a private directory')])
 })
 
-test('Codex logs every problem and shows at most three in one toast', async () => {
+test('Codex logs every problem and shows the first in one toast', async () => {
   const { $, toasts, logs } = fixture({
     mode: '755',
     shadow: true,
@@ -208,7 +247,7 @@ test('Codex logs every problem and shows at most three in one toast', async () =
     expect.stringContaining('app-server help failed'), expect.stringContaining('shadows the marketplace plugin'),
   ]))
   await Promise.all([reportHealth($, report), reportHealth($, report)])
-  expect(toasts).toEqual([[...report.problems.slice(0, 3), `Bridge log at ${LOG}`].join('\n')])
+  expect(toasts).toEqual([[report.problems[0], `Bridge log at ${LOG}`].join('\n')])
   expect(logs).toHaveLength(1)
   expect(logs[0]?.split('\n').slice(1)).toEqual([...report.notes, ...report.problems])
 })
@@ -226,7 +265,7 @@ test('Codex bounds stalled probes and contains thrown ones', async () => {
   })
   const report = await checkHealth($, 'codex', { timeoutMs: 5 })
   expect(report.problems).toEqual([
-    expect.stringContaining('Codex login'), expect.stringContaining('app-server help failed'),
+    'codex login status timed out. See the health log.', expect.stringContaining('app-server help failed'),
   ])
   await reportHealth($, report)
   expect(runs.filter(({ argv }) => argv[1] === 'debug').map(run => run.timeoutMs)).toEqual([20])

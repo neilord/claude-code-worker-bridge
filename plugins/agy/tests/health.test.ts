@@ -20,7 +20,7 @@ function fixture(options: {
   pathVersion?: string
   store?: Map<string, unknown>
   pathOnly?: boolean
-  models?: typeof OK
+  models?: (typeof OK)[]
   hangModels?: boolean
   shadow?: boolean
   throwOnShadow?: boolean
@@ -28,6 +28,7 @@ function fixture(options: {
   const writes: string[][] = []
   const toasts: string[] = []
   const runs: { argv: readonly string[]; timeoutMs?: number }[] = []
+  let modelAttempts = 0
   let expire = () => {}
   resetCliCache()
   const store = options.store ?? new Map<string, unknown>()
@@ -58,7 +59,8 @@ function fixture(options: {
             expire()
             return new Promise(() => {})
           }
-          return options.models ?? { ...OK, stdout: MODELS }
+          const attempt = modelAttempts++
+          return options.models?.[attempt] ?? options.models?.at(-1) ?? { ...OK, stdout: MODELS }
         }
         throw new Error('unexpected command')
       },
@@ -101,25 +103,63 @@ test('Antigravity reports PATH version skew and an account plugin that shadows t
   expect(writes[0]?.[2]?.split('\n').slice(1)).toEqual([...report.notes, ...report.problems])
 })
 
-test('Antigravity requires successful models with a model slug', async () => {
-  for (const models of [
-    { ...OK, exitCode: 1, stdout: MODELS },
-    { ...OK, stdout: '\nAvailable models:\n' },
-  ]) {
-    expect((await checkHealth(fixture({ models }).$, 'agy')).problems).toEqual([
-      expect.stringContaining('agy models did not return a model catalog'),
-    ])
+test('Antigravity retries a failed catalog and distinguishes auth, other errors, and empty output', async () => {
+  for (const [models, message] of [
+    [{ ...OK, exitCode: 1, stderr: 'Not signed in' }, 'agy models failed (exit 1). Sign in to Antigravity.'],
+    [{ ...OK, exitCode: 7, stderr: 'Fetching available models...\nNetwork unavailable', stdout: MODELS }, 'agy models failed (exit 7). See the health log.'],
+    [OK, 'agy models returned no valid model catalog (exit 0). See the health log.'],
+  ] as const) {
+    const { $, writes, toasts, runs } = fixture({ models: [models] })
+    await reportHealth($, await checkHealth($, 'agy'))
+    expect(runs.filter(({ argv }) => argv[1] === 'models')).toHaveLength(2)
+    expect(toasts).toEqual([`${message}\nBridge log at ${LOG}`])
+    expect(writes[0]?.[2]).toMatch(new RegExp(`agy models attempt 2: exit ${models.exitCode} after \\d+ ms`))
+    expect(writes[0]?.[2]).toContain(`stderr: ${JSON.stringify(models.stderr.trimEnd())}; stdout: ${JSON.stringify(models.stdout.trimEnd())}`)
   }
+})
+
+test('Antigravity accepts a catalog on retry and keeps the transient error out of the log', async () => {
+  const { $, writes, toasts, runs } = fixture({ models: [
+    { ...OK, exitCode: 1, stderr: 'Network unavailable' },
+    { ...OK, stdout: MODELS, stderr: 'Fetching available models...' },
+  ] })
+  const report = await checkHealth($, 'agy')
+  await reportHealth($, report)
+  expect(report.problems).toEqual([])
+  expect(runs.filter(({ argv }) => argv[1] === 'models')).toHaveLength(2)
+  expect(toasts).toEqual([])
+  expect(writes[0]?.[2]).not.toContain('Network unavailable')
+})
+
+test('Antigravity logs bounded output tails with tokens and keys removed', async () => {
+  const { $, writes, toasts } = fixture({ models: [{
+    ...OK, exitCode: 1,
+    stderr: `Dropped stderr\n${'!'.repeat(290)}\nAuthorization: Bearer fixture-auth-value\nNetwork unavailable`,
+    stdout: `Dropped stdout\n${'?'.repeat(320)}\n{"api_key":"fixture-key-value"} sk-fixture-openai-key`,
+  }] })
+  await reportHealth($, await checkHealth($, 'agy'))
+  const log = writes[0]?.[2]
+  expect(log).toContain('Authorization: [redacted]\\nNetwork unavailable')
+  expect(log).toContain('\\"api_key\\":[redacted]} [redacted]')
+  expect(log).not.toContain('fixture-auth-value')
+  expect(log).not.toContain('fixture-key-value')
+  expect(log).not.toContain('sk-fixture-openai-key')
+  expect(log).not.toContain('Dropped stderr')
+  expect(log).not.toContain('Dropped stdout')
+  expect(log).not.toContain('!'.repeat(300))
+  expect(log).not.toContain('?'.repeat(300))
+  expect(toasts).toEqual([`agy models failed (exit 1). See the health log.\nBridge log at ${LOG}`])
 })
 
 test('Antigravity bounds a stalled catalog and contains a thrown filesystem probe', async () => {
   const { $, runs } = fixture({ hangModels: true, throwOnShadow: true })
   const report = await checkHealth($, 'agy', { timeoutMs: 15 })
   expect(report.problems).toEqual([
-    expect.stringContaining('agy models did not answer within 0.06 s'),
+    'agy models timed out. See the health log.',
     expect.stringContaining('Could not inspect ~/.claude/remote/plugins/agy'),
   ])
-  expect(runs.filter(({ argv }) => argv[1] === 'models').map(run => run.timeoutMs)).toEqual([60])
+  expect(report.notes).toEqual(expect.arrayContaining([expect.stringContaining('agy models attempt 2: timed out after')]))
+  expect(runs.filter(({ argv }) => argv[1] === 'models').map(run => run.timeoutMs)).toEqual([60, 60])
   expect(runs.filter(({ argv }) => argv[1] !== 'models').every(run => run.timeoutMs === 15)).toBe(true)
 })
 

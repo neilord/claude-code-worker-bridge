@@ -1,4 +1,4 @@
-import type { EngineInterface, ProcessRunInit } from 'claude-code'
+import type { EngineInterface, ProcessRunInit, ProcessRunResult } from 'claude-code'
 import { agentRegistrations, catalogModel, cliDescription, CLI_SUPPORT, compareCliVersion, firstCliOnPath,
   readCliVersion, requireSupportedCli, resolveCli, VERSION, type Backend } from './families'
 
@@ -38,6 +38,70 @@ function runner($: EngineInterface, timeoutMs: number) {
 }
 
 type Run = ReturnType<typeof runner>
+
+const AUTH_PROBLEM = /\b(?:not (?:logged|signed) in|unauthori[sz]ed|401|(?:invalid|missing|expired|no) credentials|(?:please|must|need to) (?:log|sign)[ -]?in|(?:log|sign)[ -]?in (?:required|first|to)|(?:credentials|authentication) (?:are |is )?(?:required|missing|invalid|expired|failed))\b|^\s*(?:log|sign)[ -]?in[.!]?\s*$/im
+const OUTPUT_TAIL = 300
+
+function redactOutput(output: string): string {
+  return output
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[redacted]')
+    .replace(/\b((?:[\w-]+[_-])?(?:api[ _-]?key|client[ _-]?secret|token|key|password|secret|authorization|credentials)["']?\s*[:=]\s*)(?:(?:Bearer|Basic)[ \t]+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}\]"'&<>]+)/gi, '$1[redacted]')
+    .replace(/\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+    .replace(/\b(?:sk-[\w-]+|AIza[\w-]+|ya29\.[\w.-]+|gh[pousr]_[\w-]+|github_pat_[\w-]+|xox[baprs]-[\w-]+|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[\w-]+\.[\w-]+(?:\.[\w-]+)?|[A-Za-z0-9_+/=-]{32,})/g, '[redacted]')
+    .replace(/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[redacted]@')
+}
+
+type CheckFailure = { problem: string; diagnostic: string }
+
+async function checkCommand<T>(
+  $: EngineInterface, backend: Backend, argv: string[], timeoutMs: number,
+  read: (result: ProcessRunResult) => T | undefined, invalidOutput: string,
+): Promise<{ value: T } | CheckFailure> {
+  const command = [backend, ...argv.slice(1)].join(' ')
+  const attempt = async () => {
+    const started = Date.now()
+    const result = await probe($, timeoutMs, async () => {
+      try {
+        return await $.process.run(argv, { timeoutMs })
+      } catch (error) {
+        return /\b(?:timed?\s*out|timeout|deadline exceeded)\b/i.test(String(error)) ? 'timed out' : 'could not run'
+      }
+    }) ?? 'timed out'
+    const elapsed = Date.now() - started
+    const value = typeof result !== 'string' && result.exitCode === 0 ? read(result) : undefined
+    return { result, elapsed, value }
+  }
+  const first = await attempt()
+  if (first.value !== undefined) return { value: first.value }
+  const { result, elapsed, value } = await attempt()
+  if (value !== undefined) return { value }
+
+  const output = typeof result === 'string' ? undefined : result
+  // Redact before slicing so a secret crossing the start of the tail is still masked.
+  const stderr = redactOutput(output?.stderr ?? '')
+  const stdout = redactOutput(output?.stdout ?? '')
+  const status = typeof result === 'string' ? result : `exit ${result.exitCode}`
+  const reason = typeof result === 'string' ? status
+    : result.exitCode === 0 ? `${invalidOutput} (${status})` : `failed (${status})`
+  const action = AUTH_PROBLEM.test(`${stderr}\n${stdout}`)
+    ? backend === 'agy' ? 'Sign in to Antigravity.' : 'Sign in with codex login.'
+    : 'See the health log.'
+  return {
+    problem: `${command} ${reason}. ${action}`,
+    diagnostic: `${command} attempt 2: ${status} after ${elapsed} ms. stderr: ${JSON.stringify(stderr.trimEnd().slice(-OUTPUT_TAIL))}; stdout: ${JSON.stringify(stdout.trimEnd().slice(-OUTPUT_TAIL))}`,
+  }
+}
+
+function readCodexCatalog({ stdout }: ProcessRunResult) {
+  try {
+    const parsed: Parameters<typeof catalogModel>[0] | null = JSON.parse(stdout)
+    if (Array.isArray(parsed?.models))
+      return agentRegistrations('codex').map(({ name }) => name).filter(name => !catalogModel(parsed, name))
+  } catch {
+    return undefined
+  }
+}
 
 const checkingWarnings = new Set<string>()
 
@@ -88,35 +152,34 @@ async function checkCli($: EngineInterface, report: HealthReport, cliPath: unkno
       notes.push(`${backend}: first on PATH is ${cliDescription({ path: onPath, version: pathVersion, source: 'search' })}.`)
   }
 
-  const slow = runner($, timeoutMs * CATALOG_FACTOR)
+  const catalogTimeout = timeoutMs * CATALOG_FACTOR
   if (backend === 'agy') {
-    const catalog = await slow([primary, 'models'])
-    if (!catalog) {
-      problems.push(`agy models did not answer within ${timeoutMs * CATALOG_FACTOR / 1000} s. Retry agy models; if it hangs, check your network and Antigravity sign-in.`)
-    } else if (catalog.exitCode !== 0 || !catalog.stdout.split('\n').some(line => /^[\w]+(?:-[\w]+)+(?:\s|$)/.test(line.trim()))) {
-      problems.push('agy models did not return a model catalog. Sign in to Antigravity and retry agy models.')
+    const catalog = await checkCommand($, backend, [primary, 'models'], catalogTimeout, ({ stdout }) =>
+      stdout.split('\n').some(line => /^[\w]+(?:-[\w]+)+(?:\s|$)/.test(line.trim())) ? true : undefined,
+    'returned no valid model catalog')
+    if ('problem' in catalog) {
+      problems.push(catalog.problem)
+      notes.push(catalog.diagnostic)
     }
     return
   }
 
   const [login, catalog, server] = await Promise.all([
-    run([primary, 'login', 'status']),
-    slow([primary, 'debug', 'models']),
+    checkCommand($, backend, [primary, 'login', 'status'], timeoutMs, ({ stdout, stderr }) =>
+      /^\s*logged in\b/im.test(`${stdout}\n${stderr}`) ? true : undefined, 'did not confirm sign-in'),
+    checkCommand($, backend, [primary, 'debug', 'models'], catalogTimeout, readCodexCatalog, 'returned no valid model catalog'),
     run([primary, 'app-server', '--help']),
   ])
-  if (login?.exitCode !== 0 || !/^\s*logged in\b/im.test(`${login.stdout}\n${login.stderr}`))
-    problems.push('Codex login could not be verified. Run codex login, then codex login status.')
+  for (const check of [login, catalog]) {
+    if ('problem' in check) {
+      problems.push(check.problem)
+      notes.push(check.diagnostic)
+    }
+  }
   if (server?.exitCode !== 0)
     problems.push('Codex app-server help failed. Update the Codex CLI and retry codex app-server --help.')
-
-  const models = await probe($, timeoutMs, async () => {
-    if (catalog?.exitCode !== 0) return undefined
-    const parsed: Parameters<typeof catalogModel>[0] | null = JSON.parse(catalog.stdout)
-    if (!Array.isArray(parsed?.models)) return undefined
-    return agentRegistrations('codex').map(({ name }) => name).filter(name => !catalogModel(parsed, name))
-  })
-  if (!models) problems.push('Codex did not return its model catalog. Retry codex debug models after updating or signing in.')
-  else for (const name of models) problems.push(`The Codex catalog has no visible model for codex:${name}. Update Codex and check model access.`)
+  if ('value' in catalog)
+    for (const name of catalog.value) problems.push(`The Codex catalog has no visible model for codex:${name}. Update Codex and check model access.`)
 }
 
 async function checkRegistry($: EngineInterface, config: string, timeoutMs: number) {
@@ -206,6 +269,6 @@ export async function reportHealth($: EngineInterface, report: HealthReport): Pr
       location = `Bridge log at ${path}`
   }
   if (lines.length) {
-    try { $.ui.toast([...lines.slice(0, 3), location].join('\n')) } catch {}
+    try { $.ui.toast([lines[0], location].join('\n')) } catch {}
   }
 }

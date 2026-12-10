@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.1
+
+Unreleased.
+
+- **Health check.** Failed model catalog and Codex login checks retry once.
+  If the retry fails, the health log records the exit status, elapsed time,
+  and redacted output. The toast suggests signing in only when the CLI
+  reports an authentication problem.
+
 ## 0.8.0
 
 Released 2026-12-10.
