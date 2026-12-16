@@ -65,7 +65,7 @@ function fixture(options: {
         }
         if (argv[1] === '--version') return options.binary === false ? { ...OK, exitCode: 127 } : { ...OK, stdout: `codex-cli ${argv[0] === PATH_BIN ? options.pathVersion ?? tested : options.version ?? tested}` }
         if (argv[1] === 'login') return { ...OK, stderr: 'Logged in using ChatGPT' }
-        if (argv[1] === 'debug') return { ...OK, stdout: '{"models":[{"slug":"gpt-12-sol","visibility":"list"}]}' }
+        if (argv[1] === 'debug') return { ...OK, stdout: '{"models":[{"slug":"gpt-12-sol","visibility":"list"},{"slug":"gpt-12-astra","visibility":"list"}]}' }
         if (argv[1] === 'app-server') return OK
         throw new Error('Unexpected command')
       },
@@ -172,14 +172,14 @@ test('Codex retries login and checks both exit status and login text', async () 
 
 test('Codex distinguishes a missing default family from a failed catalog', async () => {
   const missing = fixture({
-    run: argv => argv[1] === 'debug' ? { ...OK, stdout: '{"models":[{"slug":"gpt-6.1-sol","visibility":"hide"}]}' } : undefined,
+    run: argv => argv[1] === 'debug' ? { ...OK, stdout: '{"models":[{"slug":"gpt-6.1-sol","visibility":"hide"},{"slug":"gpt-6.3-astra","visibility":"list"}]}' } : undefined,
   })
   expect((await checkHealth(missing.$, 'codex')).problems).toEqual([expect.stringContaining('no visible model for codex:sol')])
   const invalid = fixture({ run: argv => argv[1] === 'debug' ? { ...OK, stdout: '{' } : undefined })
   expect((await checkHealth(invalid.$, 'codex')).problems).toEqual(['codex debug models returned no valid model catalog (exit 0). See the health log.'])
   expect(invalid.runs.filter(({ argv }) => argv[1] === 'debug')).toHaveLength(2)
   const listed = fixture({
-    run: argv => argv[1] === 'debug' ? { ...OK, stdout: '{"models":[{"slug":"gpt-6.1-sol","visibility":"list"}]}' } : undefined,
+    run: argv => argv[1] === 'debug' ? { ...OK, stdout: '{"models":[{"slug":"gpt-6.1-sol","visibility":"list"},{"slug":"gpt-6.3-astra","visibility":"list"}]}' } : undefined,
   })
   expect((await checkHealth(listed.$, 'codex')).problems).toEqual([])
 })

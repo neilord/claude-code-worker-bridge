@@ -3,7 +3,7 @@ import { connectCodexAppServer } from './backends/codex-app-server'
 import { transports } from './backends/index'
 import type { Run, WorkerConnection } from './backends/types'
 import { bridgeError, hookError } from './errors'
-import { backendOf, cliDescription, label, resolveCli, resolveModel, VERSION, type Backend } from './families'
+import { backendOf, cliDescription, codexEffort, label, resolveCli, resolveModel, VERSION, type Backend } from './families'
 import { newInput } from './messages'
 import { AGY_READ_ONLY_ERROR, permissionArgs, readOnly, reviewPermissionMode } from './permissions'
 import { createLog, runCodex } from './process'
@@ -133,8 +133,9 @@ export function registerStep(
       const cli = await resolveCli($, selected, cliPath)
       const bin = cli.path
       const model = await resolveModel($, agent.family, selected, effort, cli)
+      const wireEffort = isAgy ? effort : codexEffort(model, effort)
       usage.model = model ?? usage.model
-      const header = `Worker bridge ${VERSION}; ${selected}: ${cliDescription(cli)}; step ${e.index}`
+      const header = `Worker bridge ${VERSION}; ${selected}: ${cliDescription(cli)}; step ${e.index}; effort: ${wireEffort ?? '(CLI default)'}`
       const forceBypass = await $.env.get('CLAUDE_WORKER_BYPASS_PERMISSIONS') === '1'
       const mode = agent.review ? reviewPermissionMode(selected, agent.permissionMode)
         : forceBypass && !readOnly(agent.permissionMode) ? 'bypassPermissions' : agent.permissionMode
@@ -172,7 +173,7 @@ export function registerStep(
           const previousThread = agent.thread
           const previousPrompt = agent.initialPrompt
           connection ??= connectCodexAppServer($, {
-            bin, model, effort, thread: agent.thread, agentId: id, cwd, mode, schema,
+            bin, model, effort: wireEffort, thread: agent.thread, agentId: id, cwd, mode, schema,
             log: await createLog($, selected, id), signal: next.signal, onThread,
           })
           const run = yield* connection.turn(prompt, note)
@@ -202,7 +203,7 @@ export function registerStep(
             args.push(transport.schemaFlag, schemaPath)
           }
           const { argv, input: stdin } = transport.command({
-            bin, model, effort, args, thread: agent.thread, managedWorktree: !!bridgeWorktree && !agent.worktreePath, prompt,
+            bin, model, effort: wireEffort, args, thread: agent.thread, managedWorktree: !!bridgeWorktree && !agent.worktreePath, prompt,
           })
           // agy applies --json-schema only to the final result of a process.
           // Reviews also start each invocation with the edit ban.

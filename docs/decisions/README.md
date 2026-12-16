@@ -13,3 +13,4 @@ record instead of editing it.
 - [0006](0006-shared-bridge-modules.md) Shared bridge modules copied per plugin
 - [0007](0007-bundle-plugin-and-release-policy.md) Bundle plugin and release policy
 - [0008](0008-cli-version-policy.md) CLI version policy
+- [0009](0009-astra-default-and-ultra-effort.md) Astra in the default menu and the `ultra` effort

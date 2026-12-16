@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import { EFFORTS, VERSION } from '../families'
+import { VERSION, WIRE_EFFORTS } from '../families'
 import { readOnly } from '../permissions'
 import { createJournal, trackRun } from '../process'
 import { closing, messageWakes } from '../state'
@@ -386,7 +386,7 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
           starting = true
           const result = await request('turn/start', {
             threadId: thread, input: textInput(prompt),
-            effort: options.effort && EFFORTS.has(options.effort) ? options.effort : undefined,
+            effort: options.effort && WIRE_EFFORTS.has(options.effort) ? options.effort : undefined,
             outputSchema: options.schema ? JSON.parse(options.schema) : undefined,
           }, 30000, result => {
             if (typeof result?.turn?.id === 'string') turn.id ??= result.turn.id

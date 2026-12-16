@@ -460,13 +460,13 @@ test('an interrupted worktree run stores its thread and directory before yieldin
 })
 
 
-test('a first turn racing agent.spawn waits for its model, sandbox and directory', { options: { astra: true, codexBackend: 'exec' } }, async ($, on) => {
+test('a first turn racing agent.spawn waits for its model, sandbox and directory', { options: { codexBackend: 'exec' } }, async ($, on) => {
   let racing: ReturnType<typeof step> | undefined
   const { runs } = host(on, [{ role: 'user', text: 'Look around.' }], () => false, undefined, () => { racing = step($, 0) })
   on('agent.list', () => ({ value: [{ id: 'agent-1', type: 'codex:astra', name: 'racing', status: 'running' }] }) as never)
   await $.agent.spawn({ subagentType: 'codex:astra', prompt: 'Look around.', cwd: '/scratch/repo', permissionMode: 'bypassPermissions' } as never)
   await racing
-  expect(runs[0]?.argv).toContain('gpt-6-astra')
+  expect(runs[0]?.argv).toContain('gpt-6.3-astra')
   expect(runs[0]?.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
   expect(runs[0]?.cwd).toBe('/scratch/repo')
 })
@@ -535,8 +535,9 @@ test('same-step follow-ups resume the new thread inside its worktree and settle 
 
 const AGENT_DESCRIPTION = { tool: 'Agent', description: 'Launch an agent.', provider: { plugin: 'engine', tier: 'core' } } as const
 const GUIDE_HEADING = 'Launch an agent.\n\n## Choosing a worker\n\n'
-const SOL_GUIDANCE = '- `codex:sol` — Default for implementation, debugging, tests, refactors, scripts, research, and code review. Codex budget, low–max effort (low for chores, high/xhigh for hard problems).'
+const SOL_GUIDANCE = '- `codex:sol` — Default for implementation, debugging, tests, refactors, scripts, research, and code review. Codex budget, low–max effort (low for chores, high/xhigh for hard problems; max runs ultra, which delegates to Codex subagents).'
 const NEON_GUIDANCE = '- `agy:neon` — Top Gemini model for an independent view, especially reviewing Codex or Claude work. Use when Codex is rate-limited. Antigravity budget, low–xhigh effort.'
+const ASTRA_GUIDANCE = '- `codex:astra` — Strongest Codex model for large-scope or high-stakes work: architecture, frontend and UI, cross-cutting changes, hard debugging, plans and second opinions. Effort max runs ultra, where Astra delegates to its own Codex subagents. Codex budget, low–max effort.'
 const OPUS_GUIDANCE = '- `agy:opus` — Claude Opus for architecture, subtle bugs, and critical review when Claude usage is tight. Antigravity budget, low–high effort.'
 const GUIDE_RULES = [
   '\n\nVerify with a different model family than the builder. Use SendMessage for follow-ups.',
@@ -563,7 +564,7 @@ test("the Agent tool keeps the core description and only offers the installed wo
   const agent = await $.tool.describe(AGENT_DESCRIPTION)
   const bash = await $.tool.describe({ ...AGENT_DESCRIPTION, tool: 'Bash', description: 'Run a command.' })
 
-  expect(agent).toEqual({ description: GUIDE_HEADING + SOL_GUIDANCE + GUIDE_RULES, isDeferred: true })
+  expect(agent).toEqual({ description: GUIDE_HEADING + SOL_GUIDANCE + '\n' + ASTRA_GUIDANCE + GUIDE_RULES, isDeferred: true })
   expect(bash.description).toBe('Run a command.')
 })
 
@@ -592,7 +593,7 @@ function combinedGuide(backends: ['codex' | 'agy', PluginOptions][], files: Reco
 }
 
 test('both default menus render as one guide in either hook order', async () => {
-  const expected = GUIDE_HEADING + [SOL_GUIDANCE, NEON_GUIDANCE, OPUS_GUIDANCE].join('\n') + GUIDE_RULES
+  const expected = GUIDE_HEADING + [SOL_GUIDANCE, ASTRA_GUIDANCE, NEON_GUIDANCE, OPUS_GUIDANCE].join('\n') + GUIDE_RULES
   expect((await combinedGuide([['codex', {}], ['agy', {}]])).description).toBe(expected)
   expect((await combinedGuide([['agy', {}], ['codex', {}]])).description).toBe(expected)
 })
@@ -621,22 +622,22 @@ test('a missing configured file falls back to the shared home guide', { options:
 test('a relative guide path is ignored and a blank home guide uses the generated guide', { options: { guidePath: 'repo.md' } }, async ($, on) => {
   guideHost(on, path => path.endsWith('/guide.md') ? ' \n' : 'Repository text')
   const { description } = await $.tool.describe(AGENT_DESCRIPTION)
-  expect(description).toBe(GUIDE_HEADING + SOL_GUIDANCE + GUIDE_RULES)
+  expect(description).toBe(GUIDE_HEADING + SOL_GUIDANCE + '\n' + ASTRA_GUIDANCE + GUIDE_RULES)
 })
 
 test('an oversized guide falls back to generated guidance', { options: { guidePath: '/fixture/large.md' } }, async ($, on) => {
   guideHost(on, path => path.endsWith('/large.md') ? 'x'.repeat(32769) : 'Home policy.')
   const { description } = await $.tool.describe(AGENT_DESCRIPTION)
-  expect(description).toBe(GUIDE_HEADING + SOL_GUIDANCE + GUIDE_RULES)
+  expect(description).toBe(GUIDE_HEADING + SOL_GUIDANCE + '\n' + ASTRA_GUIDANCE + GUIDE_RULES)
 })
 
 test('a malformed guide handoff preserves the downstream description', async ($, on) => {
   guideHost(on, undefined, description => description + ' third-party text\n<!-- worker-bridge:guidance -->')
   const { description } = await $.tool.describe(AGENT_DESCRIPTION)
-  expect(description).toBe('Launch an agent. third-party text\n\n## Choosing a worker\n\n' + SOL_GUIDANCE + GUIDE_RULES)
+  expect(description).toBe('Launch an agent. third-party text\n\n## Choosing a worker\n\n' + SOL_GUIDANCE + '\n' + ASTRA_GUIDANCE + GUIDE_RULES)
 })
 
-test('Codex registers and routes only the enabled menu', { options: { astra: true } }, async ($, on) => {
+test('Codex registers and routes only the enabled menu', { options: { luna: false } }, async ($, on) => {
   const names: string[] = []
   const guidance: string[] = []
   on('session.start', ($, e) => ({ cwd: e.cwd }))
@@ -656,6 +657,25 @@ test('Codex registers and routes only the enabled menu', { options: { astra: tru
   }
   expect(description).toContain('codex:astra')
   expect(description).not.toContain('codex:luna')
+})
+
+test('max effort runs ultra on a Codex model that lists it and stays max elsewhere', { options: { luna: true, codexBackend: 'exec' } }, async ($, on) => {
+  const { runs, processes } = host(on, [{ role: 'user', text: 'Build the page.' }])
+  const levels = (...efforts: string[]) => efforts.map(effort => ({ effort, description: '' }))
+  processes.run = e => e.argv[1] !== 'debug' ? undefined : { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ models: [
+    { slug: 'gpt-6.3-astra', visibility: 'list', supported_reasoning_levels: levels('low', 'max', 'ultra', 'persistent') },
+    { slug: 'gpt-6-luna', visibility: 'list', supported_reasoning_levels: levels('low', 'max') },
+  ] }) } } as never
+  const effortOf = (argv: readonly string[]) => argv.find(a => a.startsWith('model_reasoning_effort='))
+  for (const [subagentType, effort] of [['codex:astra', 'max'], ['codex:luna', 'max'], ['codex:astra', 'xhigh']] as const) {
+    await $.agent.spawn({ subagentType, prompt: 'Build the page.' } as never)
+    const stream = $.turn.step({ turnId: 'turn-1', index: 0, model: 'claude', messageCount: 1, agentId: 'agent-1', effort } as never)
+    while (!(await stream.next()).done);
+  }
+  expect(runs.map(r => effortOf(r.argv))).toEqual([
+    'model_reasoning_effort="ultra"', 'model_reasoning_effort="max"', 'model_reasoning_effort="xhigh"',
+  ])
+  expect(runs.flatMap(r => r.argv).join(' ')).not.toContain('persistent')
 })
 
 const WORKFLOW = { runId: 'wf_fixture', agentIndex: 1 }

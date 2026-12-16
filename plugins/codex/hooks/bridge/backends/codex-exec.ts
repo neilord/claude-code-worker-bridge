@@ -1,4 +1,4 @@
-import { EFFORTS } from '../families'
+import { WIRE_EFFORTS } from '../families'
 import { short } from '../text'
 import type { WorkerTransport } from './types'
 
@@ -30,7 +30,7 @@ export const codexExec: WorkerTransport = {
       '--json',
       '--skip-git-repo-check',
       ...(model ? ['-m', model] : []),
-      ...(effort && EFFORTS.has(effort) ? ['-c', `model_reasoning_effort="${effort}"`] : []),
+      ...(effort && WIRE_EFFORTS.has(effort) ? ['-c', `model_reasoning_effort="${effort}"`] : []),
     ]
     const argv = thread
       ? [bin, 'exec', 'resume', ...shared, ...args, thread, '-']

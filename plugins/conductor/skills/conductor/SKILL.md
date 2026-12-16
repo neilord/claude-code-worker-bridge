@@ -32,7 +32,7 @@ wins over the defaults below.
 | --- | --- | --- |
 | `codex:sol` | Codex | Default for implementation, debugging, tests, refactors, scripts, research, and code review. Effort `low` for chores, `medium` for routine changes, `high` or `xhigh` for hard problems. |
 | `codex:luna` | Codex | High-volume mechanical edits and lookups. |
-| `codex:astra` | Codex | Rare read-only second opinions or plans on exceptionally hard problems. |
+| `codex:astra` | Codex | Strongest Codex model: large-scope or high-stakes implementation, architecture, frontend and UI, hard debugging, plans and second opinions. Effort `max` runs `ultra`, where it splits a large, separable task across its own Codex subagents. |
 | `agy:neon` | Antigravity | Top Gemini model: an independent view from another model family, review of Codex or Claude work, or when Codex is rate-limited. |
 | `agy:carbon`, `agy:hydrogen` | Antigravity | Routine Gemini work, and fast lookups or mechanical edits. |
 | `agy:sonnet`, `agy:opus` | Antigravity | Claude Sonnet for UI and general work, Claude Opus for architecture, subtle bugs, and critical review, when Claude usage is tight. Effort tops out at `high`. |

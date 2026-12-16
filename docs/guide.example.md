@@ -17,8 +17,12 @@ session.
   where a Codex worker's startup would cost more time than the task.
 - Use `codex:luna` for high-volume mechanical edits. I usually start with Sol
   at `low` effort.
-- Reserve `codex:astra` and native Claude `model: "fable"` for rare, read-only
-  second opinions or plans on exceptionally hard problems.
+- Use `codex:astra` for large-scope or high-stakes work: architecture,
+  frontend and UI, cross-cutting changes, hard debugging, or a task Sol has
+  already failed. Set `effort: "max"` only for a large task that splits
+  cleanly. It runs Codex `ultra`, and Astra may fan out to its own subagents.
+- Reserve native Claude `model: "fable"` for rare, read-only second opinions
+  or plans on exceptionally hard problems.
 - `agy:neon` is my Gemini choice for a second family's view, for spreading
   parallel work across budgets, or when Codex is rate-limited. Use
   `agy:carbon` for routine work and `agy:hydrogen` for fast lookups and

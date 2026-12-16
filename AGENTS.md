@@ -32,9 +32,10 @@ TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
 - **Permissions mirror the parent mode.** Never widen a worker's permissions beyond the
   mapping in the README. A change to the mapping needs an ADR
   ([ADR 0005](docs/decisions/0005-read-only-workers.md)).
-- **The model menu is closed.** Defaults are `codex:sol`, `agy:neon`, `agy:opus`; the rest
-  are opt-in. No Orchestrator model and no agy modes such as `/swarm` or `/teamwork`
-  ([ADR 0002](docs/decisions/0002-curated-model-menu.md)).
+- **The model menu is closed.** Defaults are `codex:sol`, `codex:astra`, `agy:neon`,
+  `agy:opus`; the rest are opt-in. Effort `max` becomes Codex `ultra` where the model lists
+  it; `persistent` and agy modes such as `/swarm` are never used
+  ([ADR 0009](docs/decisions/0009-astra-default-and-ultra-effort.md)).
 - **Owner-only actions:** tagging, releases and pushing. Do not run them.
 - **Never commit** `.claude-plugin/types/` (generated), `.proof/` (local live-proof
   output) or bridge logs (`*-bridge-*.log`, which can contain task content).

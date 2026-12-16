@@ -12,7 +12,7 @@ be installed alone.
 
 `main` only receives release commits. Every commit on `main` that changes what
 users run raises `version` in all four `plugin.json` files and `VERSION` in
-`src/bridge.ts`, adds a CHANGELOG entry, gets `<plugin>--v<version>` tags from
+`src/families.ts`, adds a CHANGELOG entry, gets `<plugin>--v<version>` tags from
 `claude plugin tag`, and gets a GitHub release. Development happens on branches.
 
 ## Rationale

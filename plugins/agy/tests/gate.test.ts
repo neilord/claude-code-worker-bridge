@@ -118,9 +118,9 @@ test('Antigravity journals bounded finding bodies on an allowed review', { optio
 test('Codex wins when both plugins name enabled review families', { options: { reviewGate: 'neon' } }, async ($, on) => {
   const { state, reviews, logs } = host(on)
   state.options = [codexOption('reviewGate', 'sol')]
-  state.registered = ['codex:sol', 'codex:astra']
+  state.registered = ['codex:sol', 'codex:luna']
   expect((await $.classic.Stop(STOP)).block).toBeUndefined()
-  state.options = [codexOption('reviewGate', 'astra'), codexOption('astra', true)]
+  state.options = [codexOption('reviewGate', 'luna'), codexOption('luna', true)]
   expect((await $.classic.Stop(STOP)).block).toBeUndefined()
   expect(reviews).toHaveLength(0)
   expect(logs).toHaveLength(0)
@@ -136,7 +136,7 @@ test('a stale Codex review setting leaves Antigravity eligible when its agent is
 
 test('a disabled Codex review family leaves Antigravity eligible', { options: { reviewGate: 'neon' } }, async ($, on) => {
   const { state, reviews } = host(on)
-  state.options = [codexOption('reviewGate', 'astra'), codexOption('astra', false)]
+  state.options = [codexOption('reviewGate', 'luna'), codexOption('luna', false)]
   expect((await $.classic.Stop(STOP)).block).toContain('Missing guard')
   expect(reviews).toHaveLength(1)
 })

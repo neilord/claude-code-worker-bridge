@@ -8,7 +8,7 @@ type Family = { fallback: string; description: string; optIn?: true; claude?: tr
 const FAMILIES: Record<string, Family> = {
   sol: {
     fallback: 'gpt-6.1-sol',
-    description: 'Default for implementation, debugging, tests, refactors, scripts, research, and code review. Codex budget, low–max effort (low for chores, high/xhigh for hard problems).',
+    description: 'Default for implementation, debugging, tests, refactors, scripts, research, and code review. Codex budget, low–max effort (low for chores, high/xhigh for hard problems; max runs ultra, which delegates to Codex subagents).',
   },
   luna: {
     fallback: 'gpt-6-luna',
@@ -16,9 +16,8 @@ const FAMILIES: Record<string, Family> = {
     optIn: true,
   },
   astra: {
-    fallback: 'gpt-6-astra',
-    description: 'Read-only second opinions or plans for exceptionally hard problems. Codex budget, low–max effort.',
-    optIn: true,
+    fallback: 'gpt-6.3-astra',
+    description: 'Strongest Codex model for large-scope or high-stakes work: architecture, frontend and UI, cross-cutting changes, hard debugging, plans and second opinions. Effort max runs ultra, where Astra delegates to its own Codex subagents. Codex budget, low–max effort.',
   },
 }
 
@@ -54,9 +53,22 @@ const AGY_FAMILIES: Record<string, Family> = {
 }
 
 // Written into every bridge log, so a log shows which build of the mod ran.
-export const VERSION = '0.8.1'
+export const VERSION = '0.9.0'
 
 export const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+// What the bridge may send to Codex. `ultra` is reached only through `max`;
+// `persistent` (a 24-hour, self-extending turn) is never sent. See ADR 0009.
+export const WIRE_EFFORTS = new Set([...EFFORTS, 'ultra'])
+
+// Catalog models that list the `ultra` effort, learned while resolving models.
+const ultraModels = new Set<string>()
+
+// The Agent tool's top effort is `max`. On a Codex model that lists `ultra`
+// (maximum reasoning plus automatic delegation to Codex subagents), `max`
+// means `ultra`; elsewhere it stays `max`.
+export function codexEffort(model: string | undefined, effort: string | undefined): string | undefined {
+  return effort === 'max' && model && ultraModels.has(model) ? 'ultra' : effort
+}
 
 export type Backend = 'codex' | 'agy'
 
@@ -103,7 +115,7 @@ async function resolveAgyModel($: EngineInterface, family: string, bin: string, 
   return slugs.includes(`${prefix}-${want}`) ? `${prefix}-${want}` : slugs.find(m => m.endsWith('-high')) ?? slugs[0] ?? `${prefix}-${want}`
 }
 
-type Catalog = { models?: { slug: string; visibility?: string }[] }
+type Catalog = { models?: { slug: string; visibility?: string; supported_reasoning_levels?: unknown }[] }
 
 export function catalogModel(catalog: Catalog, family: string): string | undefined {
   const version = (slug: string) => (slug.split('-')[1] ?? '0').split('.').map(Number)
@@ -117,6 +129,9 @@ export function catalogModel(catalog: Catalog, family: string): string | undefin
     if (typeof m?.slug !== 'string' || m.visibility === 'hide' || !new RegExp(`^gpt-[\\d.]+-${family}$`).test(m.slug)) continue
     if (!best || newer(version(m.slug), version(best))) best = m.slug
   }
+  const levels = catalog.models?.find(m => m.slug === best)?.supported_reasoning_levels
+  if (best && Array.isArray(levels) && levels.some(l => l === 'ultra' || (l as { effort?: unknown })?.effort === 'ultra')) ultraModels.add(best)
+  else if (best) ultraModels.delete(best)
   return best
 }
 

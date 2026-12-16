@@ -48,6 +48,18 @@ reported worktree. An isolated configuration keeps bridge logs in its
 outcomes and log names in the PR description and summarize new proof in the
 CHANGELOG.
 
+## 0.9.0 live probes
+
+Verified live on 2026-12-17 in a Claude Code desktop session with Codex CLI 0.177.3:
+
+- `codex:astra` ran on `codex app-server` as `gpt-6.3-astra` with a Codex config whose
+  default effort is `ultra`. At Agent effort `xhigh`, the bridge log and the Codex
+  rollout both recorded `xhigh`, so the bridge overrides the config. At `max`, both
+  recorded `ultra`, with proactive multi-agent mode on. Codex later issued its own
+  harness-authored reasoning update during that `ultra` turn.
+- `codex exec` on `gpt-6.3-astra` at `ultra` in the read-only sandbox spawned a Codex
+  subagent. The subagent's write failed, and no file was created.
+
 ## 0.7.0 live probes
 
 Verified live on 2026-12-10 in a Claude Code desktop session (engine 2.1.335,

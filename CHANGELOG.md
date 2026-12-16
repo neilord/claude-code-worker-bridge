@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.0
+
+Released 2026-12-17.
+
+- **Astra by default.** `codex:astra` joins the default menu and resolves to
+  the newest Astra in the Codex catalog (GPT-6.3 Astra today). It is now
+  described as the strongest Codex model for large-scope or high-stakes work:
+  architecture, frontend and UI, cross-cutting changes and hard debugging.
+  The `astra` plugin option is gone.
+- **`max` runs `ultra`.** When the resolved Codex model lists the `ultra`
+  effort, Agent or Workflow effort `max` sends `ultra`. The worker reasons at
+  its maximum and may delegate to its own Codex subagents inside the same
+  sandbox. Luna and the Antigravity workers are unchanged. The `persistent`
+  effort is never sent.
+  ([ADR 0009](docs/decisions/0009-astra-default-and-ultra-effort.md))
+- **Health check.** A Codex account without a visible Astra model gets a
+  warning.
+
 ## 0.8.1
 
 Released 2026-12-10.

@@ -1,6 +1,6 @@
 # 0002 Curated model menu
 
-- Status: Accepted
+- Status: Superseded by 0009
 - Date: 2026-12-09
 
 ## Decision

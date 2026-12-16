@@ -192,11 +192,14 @@ Claude subagents. See the [Conductor plugin](plugins/conductor/README.md).
 
 | Plugin | Available by default | Opt-in |
 | --- | --- | --- |
-| Codex | `codex:sol` | `codex:luna`, `codex:astra` |
+| Codex | `codex:sol`, `codex:astra` | `codex:luna` |
 | Antigravity | `agy:neon`, `agy:opus` | `agy:sonnet`, `agy:carbon`, `agy:hydrogen` |
 
-The menu is deliberately small: no Orchestrator model and no agy modes such as
-`/swarm` or `/teamwork` ([why](docs/decisions/0002-curated-model-menu.md)).
+The menu is deliberately small, with no agy modes such as `/swarm` or `/teamwork`
+([why](docs/decisions/0009-astra-default-and-ultra-effort.md)). `codex:sol` is the
+fast default for everyday work. `codex:astra` is the strongest Codex model, for
+large-scope or high-stakes work such as architecture, frontend and UI,
+cross-cutting changes and hard debugging.
 `agy:neon`, `agy:carbon` and `agy:hydrogen` are the Gemini route;
 `agy:sonnet` and `agy:opus` run Claude models through Antigravity.
 
@@ -227,7 +230,12 @@ its in-flight workers. In a fresh session, ask Claude to use
 
 The plugin selects the model from the worker type and uses the Agent or
 Workflow `effort` setting. For Antigravity, `max` maps to the highest supported
-variant. Each worker uses the quota of its own CLI account.
+variant. For a Codex model that lists the `ultra` effort (Astra and Sol today),
+`max` runs `ultra`: maximum reasoning, and the worker may delegate to its own
+Codex subagents inside the same sandbox. Claude sees only the worker's final
+result. Without an effort, Codex uses `model_reasoning_effort` from your Codex
+config, which may itself be `ultra`. The bridge never sends Codex's `persistent` effort. Each worker uses
+the quota of its own CLI account.
 
 ### Choosing a worker
 
