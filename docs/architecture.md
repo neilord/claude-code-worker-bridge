@@ -1,5 +1,8 @@
 # Architecture
 
+This page describes the Claude Code hooks bridge. The Codex MCP server is
+described in [ADR 0010](decisions/0010-codex-plugin.md).
+
 The bridge makes the Codex CLI and the Antigravity CLI (`agy`) behave as native
 Claude Code subagents. It is a hooks module, not an MCP server and not a wrapper agent
 ([ADR 0001](decisions/0001-hook-interception.md)).

@@ -14,3 +14,4 @@ record instead of editing it.
 - [0007](0007-bundle-plugin-and-release-policy.md) Bundle plugin and release policy
 - [0008](0008-cli-version-policy.md) CLI version policy
 - [0009](0009-astra-default-and-ultra-effort.md) Astra in the default menu and the `ultra` effort
+- [0010](0010-codex-plugin.md) Codex plugin for Claude and Antigravity workers

@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 claude plugin test plugins/codex
 claude plugin test plugins/agy
+node --test codex-plugin/test/*.test.ts
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT

@@ -267,7 +267,7 @@ export function connectCodexAppServer($: EngineInterface, options: ConnectionOpt
       `sandbox_workspace_write.network_access=${network}`]
     await record(`$ ${argv.join(' ')}\ncwd: ${cwd ?? '(session directory)'}`, true)
     if (stopped) return
-    child = $.process.spawn({ argv, cwd })
+    child = $.process.spawn({ env: { WORKER_BRIDGE_DEPTH: '1' }, argv, cwd })
     // Replies must be read even when Claude Code pauses at a progress yield
     // or awaits a concurrent SendMessage hook.
     pump = read(child)

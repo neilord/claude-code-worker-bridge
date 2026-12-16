@@ -76,7 +76,7 @@ async function codexGateEnabled($: EngineInterface) {
 
 export async function runReviewer($: EngineInterface, argv: string[], cwd: string, input: string, signal: AbortSignal) {
   signal.throwIfAborted()
-  const child = $.process.spawn({ argv, cwd, input })
+  const child = $.process.spawn({ env: { WORKER_BRIDGE_DEPTH: '1' }, argv, cwd, input })
   let stop!: (error: unknown) => void
   const interrupted = new Promise<never>((_, reject) => { stop = reject })
   const abort = () => stop(signal.reason)

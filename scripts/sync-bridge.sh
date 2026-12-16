@@ -25,4 +25,13 @@ for plugin in codex agy; do
     cp -R src "$target"
   fi
 done
+target="codex-plugin/mcp/agy.ts"
+if [ "${1-}" = --check ]; then
+  if ! cmp -s src/agy.ts "$target"; then
+    printf '%s differs from src/agy.ts. Run bash scripts/sync-bridge.sh.\n' "$target" >&2
+    status=1
+  fi
+else
+  cp src/agy.ts "$target"
+fi
 exit "$status"

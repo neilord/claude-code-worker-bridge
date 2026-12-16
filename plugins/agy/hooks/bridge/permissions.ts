@@ -1,3 +1,4 @@
+import { agyPermissionArgs } from './agy'
 import type { EngineInterface } from 'claude-code'
 import type { Backend } from './families'
 
@@ -11,24 +12,12 @@ export function reviewPermissionMode(backend: Backend, mode?: string) {
 
 export async function permissionArgs($: EngineInterface, backend: Backend, mode?: string): Promise<string[]> {
   if (backend === 'agy') {
-    if (mode === 'bypassPermissions') return ['--dangerously-skip-permissions', '--settings', '{"enableTerminalSandbox":false}']
+    if (mode === 'bypassPermissions') return agyPermissionArgs(mode)
     // agy's plan prompt still permits artifact writes and defers to tool rules.
     if (readOnly(mode)) throw new Error(AGY_READ_ONLY_ERROR)
-    // A command allow rule can also approve a host command. Only auto-approve
-    // commands through the sandbox policy, with no session command grants.
-    const network = mode === 'auto'
     const settingsPath = `${await $.env.get('HOME')}/.gemini/antigravity-cli/settings.json`
     const rules = await $.fs.exists(settingsPath) ? JSON.parse(await $.fs.read(settingsPath))?.permissions : undefined
-    const deny = ['unsandboxed(*)', ...(network ? [] : ['read_url(*)'])]
-    return ['--sandbox', '--mode', 'accept-edits', '--settings', JSON.stringify({
-      toolPermission: 'proceed-in-sandbox',
-      allowNonWorkspaceAccess: false,
-      permissions: {
-        allow: network ? ['read_url(*)'] : [],
-        deny: [...new Set([...deny, ...(Array.isArray(rules?.deny) ? rules.deny : [])])],
-        ...(Array.isArray(rules?.ask) ? { ask: rules.ask } : {}),
-      },
-    })]
+    return agyPermissionArgs(mode === 'auto' ? 'auto' : 'default', rules)
   }
   if (mode === 'bypassPermissions') return ['--dangerously-bypass-approvals-and-sandbox']
   return [

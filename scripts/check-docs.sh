@@ -20,6 +20,7 @@ for plugin in worker-bridge codex agy conductor; do
   v=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "plugins/$plugin/.claude-plugin/plugin.json")
   [ "$v" = "$bridge" ] || fail "plugins/$plugin version '$v' differs from bridge VERSION '$bridge'"
 done
+node scripts/check-codex-plugin.mjs "$bridge" || fail "Codex marketplace or plugin validation failed"
 grep -q "^## $bridge\$" CHANGELOG.md || fail "CHANGELOG.md has no '## $bridge' entry"
 
 # Relative links in markdown files resolve.

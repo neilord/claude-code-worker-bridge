@@ -4,7 +4,7 @@
 
 | | Mock tests | Live proofs |
 | --- | --- | --- |
-| How | `bash kit/test.sh` (runs `claude plugin test` per plugin) | Manual, in a disposable git repo |
+| How | `bash kit/test.sh` (Claude plugin tests and Node MCP tests) | Manual, in a disposable git repo |
 | Proves | Hook wiring, argument building, state, parsing, inbox and follow-up logic, retries, version strings | The real CLI accepts our flags, the model resolves, a sandbox really blocks writes, a worktree appears only where reported |
 | Cannot prove | Anything about a real CLI or account | Behaviour on other Claude Code or CLI versions |
 | CI | Yes, with Claude Code pinned in `verify.yml` | No |
@@ -47,6 +47,53 @@ reported worktree. An isolated configuration keeps bridge logs in its
 `worker-bridge-logs/` directory. `.proof/` is gitignored. Record versions,
 outcomes and log names in the PR description and summarize new proof in the
 CHANGELOG.
+
+## Codex plugin smoke test
+
+Run this from the checkout with Node 24, Codex signed in, and Antigravity
+installed and signed in. The tool approval applies only to this command. The
+worker still receives workspace-write metadata.
+
+```sh
+bridge_root="$PWD"
+workspace="$(mktemp -d)"
+codex exec --skip-git-repo-check -C "$workspace" -s workspace-write \
+  -c 'approval_policy="never"' \
+  -c 'mcp_servers.workers.command="node"' \
+  -c "mcp_servers.workers.args=['$bridge_root/codex-plugin/mcp/server.ts']" \
+  -c 'mcp_servers.workers.tool_timeout_sec=7200' \
+  -c 'mcp_servers.workers.tools.spawn_worker.approval_mode="approve"' \
+  'Use workers.spawn_worker to run agy:neon at low effort and ask it to reply exactly agy-ok. Report the actual tool result.'
+```
+
+Check the MCP tool result for `agy-ok` and the worker, model, mode and session
+in its footer. Repeat with `-s read-only` to check the Antigravity refusal. With a
+signed-in Claude CLI, ask `claude:haiku` at low effort to reply `claude-ok`.
+A mock run or successful CLI exit alone cannot certify those results.
+
+To exercise an installed copy, add the checkout as a local marketplace and
+run `codex plugin add worker-bridge@worker-bridge`. In a fresh Codex session opened
+outside the checkout, check that `workers` starts from the plugin cache and
+runs workers in the session's working directory.
+
+## 0.10.0 live probes
+
+Verified live on 2026-12-17 with Codex CLI 0.177.3, Claude Code 2.1.349 and
+Antigravity CLI 1.5.32, from the checkout's `codex-plugin/mcp/server.ts`:
+
+- `codex exec -s workspace-write` called `spawn_worker` for `claude:haiku`. The
+  worker ran in `acceptEdits`, wrote its marker in the workspace and replied.
+- With Codex's read-only metadata, the Claude worker ran in `plan` with Write
+  unavailable, created no file, and progress notifications streamed. `agy:neon`
+  was refused.
+- With workspace-write metadata and restricted network, the Claude worker's
+  Bash and Write attempts on a path in the home directory were blocked. curl was
+  denied by the sandbox network policy, and a `.git` write hit the protected-path
+  deny rule.
+- `send_worker` resumed the same Claude session, which recalled the first prompt.
+- A direct `spawn_worker` call ran `agy:neon` and returned its answer. Later runs
+  through `codex exec` stopped at Antigravity's own account eligibility check,
+  which also failed outside the bridge at that time.
 
 ## 0.9.0 live probes
 

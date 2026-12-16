@@ -8,6 +8,8 @@ and they mirror the parent session's permission mode. One install brings the
 `codex` and `agy` worker plugins and the `conductor` orchestration skill;
 each can also be installed on its own.
 
+Using Codex as the host? See [Codex plugin](#codex-plugin).
+
 Using version 0.6.0? See [Migrating from 0.6.0](#migrating-from-060).
 
 ## Why native subagents
@@ -180,6 +182,42 @@ If you have prompts from the earlier combined plugin, update
 `codex:agy-<family>` to `agy:<family>` and `/codex:conductor` to
 `/conductor:conductor`.
 See the [CHANGELOG](CHANGELOG.md).
+
+## Codex plugin
+
+Install Worker Bridge in Codex to delegate from Codex to Claude or Antigravity.
+Use Node.js 24 on `PATH`. Install and sign in to the Claude CLI (`claude auth login`),
+Antigravity (`agy login`), or both, depending on which workers you plan to use.
+Codex CLI 0.177.3 supports the plugin's sandbox metadata.
+
+```sh
+codex plugin marketplace add neilord/claude-code-worker-bridge
+codex plugin add worker-bridge@worker-bridge
+```
+
+Start a fresh Codex session. Ask it to delegate a UI task to `claude:sonnet` or
+verify a change with `agy:neon`. The `worker-bridge` skill describes the full
+worker menu and how to route cross-family work. Workers use their own CLI
+accounts' budgets.
+
+| Tool | Use |
+| --- | --- |
+| `spawn_worker` | Start a worker with a prompt, effort and optional timeout. Set `wait: false` to get its ID immediately. |
+| `wait_workers` | Collect worker results by ID. Workers still running at the wait deadline continue in the background. |
+| `send_worker` | Resume a worker's session with a follow-up. A busy worker queues it. |
+| `stop_worker` | Stop the worker and clear queued follow-ups. Resume it if a session ID is available. |
+| `list_workers` | Show worker IDs, status and short prompts for this session. |
+
+| Codex mode | Claude CLI | Antigravity CLI |
+| --- | --- | --- |
+| `read-only`, missing or unsupported metadata | Plan mode with read-only tools | Launch refused |
+| `workspace-write` | Accept edits with Bash confined to the Claude sandbox | Workspace edits and sandboxed shell commands, with network access under Antigravity's policy when Codex enables it |
+| `danger-full-access` with an unrestricted profile | Permission bypass | Permission and terminal sandbox bypass |
+
+Fable always uses plan mode. Follow-ups use the stricter of the original and
+current permissions. Claude's network access in workspace-write also depends on
+the Claude sandbox's domain policy. See [testing](docs/testing.md#codex-plugin-smoke-test)
+for a local checkout and a noninteractive smoke test.
 
 ## Conductor
 

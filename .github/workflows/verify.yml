@@ -39,7 +39,7 @@ jobs:
           claude plugin validate --strict plugins/worker-bridge
       - name: Check the bundled bridge copies
         run: bash scripts/sync-bridge.sh --check
-      - name: Run bridge tests
+      - name: Run Claude Code and Codex bridge tests
         run: bash kit/test.sh
       - name: Check a clean install and reinstall
         run: |

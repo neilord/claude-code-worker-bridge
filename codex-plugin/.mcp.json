@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "workers": {
+      "command": "node",
+      "args": ["./mcp/server.ts"],
+      "cwd": ".",
+      "env_vars": ["WORKER_BRIDGE_DEPTH", "PLUGIN_DATA"],
+      "startup_timeout_sec": 20,
+      "tool_timeout_sec": 7200
+    }
+  }
+}

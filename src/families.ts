@@ -1,4 +1,5 @@
 import type { EngineInterface, PluginOptions } from 'claude-code'
+import { AGY_FAMILIES, parseAgyCatalog, selectAgyModel } from './agy'
 
 // Like `sonnet` or `opus`, a family names no version: it resolves to the
 // newest listed model of that family in the Codex model catalog, on every run,
@@ -21,39 +22,8 @@ const FAMILIES: Record<string, Family> = {
   },
 }
 
-// Antigravity CLI (`agy`) workers. A family is a Gemini 4 tier; the model slug is
-// `gemini-4-<family>-<effort>`, picked from `agy models` on every run.
-const AGY_FAMILIES: Record<string, Family> = {
-  neon: {
-    fallback: 'gemini-4-neon',
-    description: 'Top Gemini model for an independent view, especially reviewing Codex or Claude work. Use when Codex is rate-limited. Antigravity budget, low–xhigh effort.',
-  },
-  carbon: {
-    fallback: 'gemini-4-carbon',
-    description: 'Balanced Gemini for routine work. Antigravity budget, low–high effort.',
-    optIn: true,
-  },
-  hydrogen: {
-    fallback: 'gemini-4-hydrogen',
-    description: 'Fast Gemini lookups and mechanical edits. Antigravity budget, low–xhigh effort.',
-    optIn: true,
-  },
-  // Claude models served through Antigravity: newest listed version, low/medium/high only.
-  sonnet: {
-    claude: true,
-    fallback: 'claude-sonnet-5-5',
-    description: 'Claude Sonnet for UI, frontend, and general work. Antigravity budget, low–high effort.',
-    optIn: true,
-  },
-  opus: {
-    claude: true,
-    fallback: 'claude-opus-5-5',
-    description: 'Claude Opus for architecture, subtle bugs, and critical review when Claude usage is tight. Antigravity budget, low–high effort.',
-  },
-}
-
 // Written into every bridge log, so a log shows which build of the mod ran.
-export const VERSION = '0.9.0'
+export const VERSION = '0.10.0'
 
 export const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 // What the bridge may send to Codex. `ultra` is reached only through `max`;
@@ -87,32 +57,17 @@ const CATALOG_TIMEOUT_MS = 5000
 // Share the in-flight request for the selected executable, including across worker turns.
 const agyCatalogs = new Map<string, Promise<string[]>>()
 async function resolveAgyModel($: EngineInterface, family: string, bin: string, effort?: string): Promise<string> {
-  const fallback = AGY_FAMILIES[family]!.fallback
   let agyCatalog = agyCatalogs.get(bin)
   if (!agyCatalog) {
     agyCatalog = $.process.run([bin, 'models'], { timeoutMs: CATALOG_TIMEOUT_MS }).then(result => result.exitCode === 0
-      ? result.stdout.split('\n').map(line => line.trim().split(/\s/)[0] ?? '').filter(Boolean) : [])
+      ? parseAgyCatalog(result.stdout) : [])
       .catch(() => []).then(models => {
         if (!models.length && agyCatalogs.get(bin) === agyCatalog) agyCatalogs.delete(bin)
         return models
       })
     agyCatalogs.set(bin, agyCatalog)
   }
-  const all = await agyCatalog
-  let prefix = fallback
-  if (AGY_FAMILIES[family]!.claude) {
-    // Newest listed version of this Claude family, e.g. claude-sonnet-5-5 over claude-sonnet-5-4.
-    const re = new RegExp(`^(claude-${family}-(\\d+(?:-\\d+)*))-(?:low|medium|high)$`)
-    const found = new Map<string, number[]>()
-    for (const m of all) { const x = re.exec(m); if (x) found.set(x[1]!, x[2]!.split('-').map(Number)) }
-    const newer = (a: number[], b: number[]) => { for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0); return false }
-    for (const [name, v] of found) if (name === prefix || !found.has(prefix) || newer(v, found.get(prefix)!)) prefix = name
-  }
-  const slugs = all.filter(m => m.startsWith(`${prefix}-`))
-  // Gemini has an xhigh variant (`max` maps to it); Claude stops at high.
-  const top = AGY_FAMILIES[family]!.claude ? 'high' : 'xhigh'
-  const want = effort === 'max' || effort === 'xhigh' ? top : effort ?? 'high'
-  return slugs.includes(`${prefix}-${want}`) ? `${prefix}-${want}` : slugs.find(m => m.endsWith('-high')) ?? slugs[0] ?? `${prefix}-${want}`
+  return selectAgyModel(family, await agyCatalog, effort)
 }
 
 type Catalog = { models?: { slug: string; visibility?: string; supported_reasoning_levels?: unknown }[] }

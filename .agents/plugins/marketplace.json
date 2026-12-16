@@ -1,0 +1,12 @@
+{
+  "name": "worker-bridge",
+  "interface": { "displayName": "Worker Bridge" },
+  "plugins": [
+    {
+      "name": "worker-bridge",
+      "source": "./codex-plugin",
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

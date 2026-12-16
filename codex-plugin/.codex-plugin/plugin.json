@@ -1,0 +1,14 @@
+{
+  "name": "worker-bridge",
+  "version": "0.10.0",
+  "description": "Delegate tasks to Claude and Antigravity workers from Codex.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Worker Bridge",
+    "shortDescription": "Delegate work to Claude and Antigravity",
+    "longDescription": "Run Claude and Antigravity workers in parallel and resume their sessions from Codex.",
+    "developerName": "neilord",
+    "category": "Productivity"
+  }
+}

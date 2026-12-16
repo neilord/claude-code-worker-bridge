@@ -4,15 +4,18 @@ Claude Code plugin marketplace `worker-bridge` with `codex` (Codex CLI workers),
 `agy` (Antigravity CLI workers), the standalone `conductor` skill, and the `worker-bridge`
 bundle plugin that installs all three. The hooks bridge in `src/` intercepts `Agent`
 spawns so the CLIs behave as native subagents.
-TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
+The Codex plugin in `codex-plugin/` exposes Claude and Antigravity workers over
+stdio MCP. Claude Code loads the TypeScript hooks directly and Node 24 runs the
+Codex server directly.
 
 ## Commands (repo root)
 
 | Task | Command |
 | --- | --- |
-| Bridge tests (mocked worker CLIs) | `bash kit/test.sh` |
-| Sync `src/` into both plugins | `bash scripts/sync-bridge.sh` |
+| Claude Code and Codex tests (mocked worker CLIs) | `bash kit/test.sh` |
+| Sync shared source into all plugins | `bash scripts/sync-bridge.sh` |
 | Check the copies are in sync | `bash scripts/sync-bridge.sh --check` |
+| Codex MCP tests only | `node --test codex-plugin/test/*.test.ts` |
 | Docs and version checks | `bash scripts/check-docs.sh` |
 | Validate manifests | `claude plugin validate --strict .`, then each folder in `plugins/` |
 | Shell syntax | `for s in kit/*.sh scripts/*.sh; do bash -n "$s"; done` |
@@ -58,4 +61,5 @@ TypeScript, no build step: Claude Code loads the `.ts` hooks directly.
 | Contributing, security reports | [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) |
 | Bridge source | `src/` (entry `src/index.ts`, loaded through each plugin's `hooks/register.ts`) |
 | Engine API types | `.claude-plugin/types/claude-code/index.d.ts` (generated, local) |
+| Codex server and routing skill | `codex-plugin/mcp/`, `codex-plugin/skills/worker-bridge/SKILL.md` |
 | Conductor skill | `plugins/conductor/skills/conductor/SKILL.md` |

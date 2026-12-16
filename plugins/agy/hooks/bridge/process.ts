@@ -96,7 +96,7 @@ export async function* runCodex(
   const messageWake = () => { messageReceived = true; notify() }
   let inbox: Awaited<ReturnType<typeof createTailInbox>> | undefined
   let opening: Promise<void> | undefined
-  let child = queueAgyTurns ? undefined : $.process.spawn({ argv, input, ...(cwd ? { cwd } : {}) })
+  let child = queueAgyTurns ? undefined : $.process.spawn({ env: { WORKER_BRIDGE_DEPTH: '1' }, argv, input, ...(cwd ? { cwd } : {}) })
   const followUps: string[] = []
   const answers: string[] = []
   let appendError: unknown
@@ -177,7 +177,7 @@ export async function* runCodex(
         inbox = await createTailInbox($, parent, 'agy', 'Antigravity')
         if (signal.aborted) return
         await inbox.append(input)
-        if (!signal.aborted) child = $.process.spawn({ argv: agyInboxCommand(inbox.path, argv), cwd })
+        if (!signal.aborted) child = $.process.spawn({ env: { WORKER_BRIDGE_DEPTH: '1' }, argv: agyInboxCommand(inbox.path, argv), cwd })
       })()
       await opening
     }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.0
+
+Released 2026-12-17.
+
+- **Codex plugin.** Codex can launch and resume Claude and Antigravity workers,
+  collect parallel results, and stop workers through MCP. A routing skill helps
+  choose a worker for implementation and independent review.
+  ([ADR 0010](docs/decisions/0010-codex-plugin.md))
+- **Recursion guard.** Worker CLI processes carry a depth marker that blocks
+  nested launches through the Codex MCP server.
+
 ## 0.9.0
 
 Released 2026-12-17.
