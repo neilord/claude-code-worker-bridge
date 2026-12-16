@@ -186,9 +186,9 @@ See the [CHANGELOG](CHANGELOG.md).
 ## Codex plugin
 
 Install Worker Bridge in Codex to delegate from Codex to Claude or Antigravity.
-Use Node.js 24 on `PATH`. Install and sign in to the Claude CLI (`claude auth login`),
+Use Node.js 22.18, 23.6 or newer on `PATH`; the server runs its TypeScript directly. Install and sign in to the Claude CLI (`claude auth login`),
 Antigravity (`agy login`), or both, depending on which workers you plan to use.
-Codex CLI 0.177.3 supports the plugin's sandbox metadata.
+Codex CLI 0.177.3 and Claude Code 2.1.336 or newer are tested.
 
 ```sh
 codex plugin marketplace add neilord/claude-code-worker-bridge

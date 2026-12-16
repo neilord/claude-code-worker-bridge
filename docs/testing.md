@@ -91,9 +91,8 @@ Antigravity CLI 1.5.32, from the checkout's `codex-plugin/mcp/server.ts`:
   denied by the sandbox network policy, and a `.git` write hit the protected-path
   deny rule.
 - `send_worker` resumed the same Claude session, which recalled the first prompt.
-- A direct `spawn_worker` call ran `agy:neon` and returned its answer. Later runs
-  through `codex exec` stopped at Antigravity's own account eligibility check,
-  which also failed outside the bridge at that time.
+- `agy:neon` from a writable Codex turn is unproven. Runs stopped at Antigravity's
+  account eligibility check, which failed outside the bridge as well at that time.
 
 ## 0.9.0 live probes
 
