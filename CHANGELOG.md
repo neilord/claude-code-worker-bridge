@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.1
+
+Released 2026-12-26.
+
+- **CLI contract check.** The weekly check crashed before it probed either CLI, because
+  Node could not load the bridge module it reads versions from. The versions now live in
+  a module with no imports, and the test suite runs the script against fixture CLIs.
+- **Codex 0.177.3 is the tested version.** The health check no longer warns about it.
+- **Tests.** The steering test passes on Claude Code 2.1.349, which gives hooks a longer
+  time budget. The Codex MCP tests tolerate a busy machine.
+
 ## 0.10.0
 
 Released 2026-12-17.

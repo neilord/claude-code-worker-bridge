@@ -9,6 +9,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const server = fileURLToPath(new URL('../mcp/server.ts', import.meta.url))
 const mock = fileURLToPath(new URL('./mock-cli.mjs', import.meta.url))
+// Stops a hung test. Each test starts several Node processes, so a busy machine needs
+// the slack. Keep it below the 60 s that the mock CLI hangs for.
+const HANG_MS = 30_000
 
 function harness(t: TestContext, options: { depth?: string; missing?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'worker-bridge-test-')))
@@ -84,7 +87,7 @@ function answer(result: any) {
   return JSON.parse(result.content[0].text.split('\n\n')[0])
 }
 
-test('MCP handshake, worker menu, Claude arguments, progress and private logs', { timeout: 6000 }, async t => {
+test('MCP handshake, worker menu, Claude arguments, progress and private logs', { timeout: HANG_MS }, async t => {
   const h = harness(t)
   const init = await h.request('initialize', { protocolVersion: '2025-06-18' })
   assert.equal(init.protocolVersion, '2025-06-18')
@@ -118,7 +121,7 @@ test('MCP handshake, worker menu, Claude arguments, progress and private logs', 
   assert.doesNotMatch(log, /synthetic log secret/)
 })
 
-test('missing and contradictory permissions fail closed, and Fable always runs read-only', { timeout: 6000 }, async t => {
+test('missing and contradictory permissions fail closed, and Fable always runs read-only', { timeout: HANG_MS }, async t => {
   const h = harness(t)
   const denied = await h.call('spawn_worker', { worker: 'agy:neon', prompt: 'test' }, {})
   assert.equal(denied.isError, true)
@@ -135,7 +138,7 @@ test('missing and contradictory permissions fail closed, and Fable always runs r
   assert.equal(bypass.mode, 'bypassPermissions')
 })
 
-test('Antigravity resolves catalog slugs, enforces policy, and resumes by conversation ID', { timeout: 6000 }, async t => {
+test('Antigravity resolves catalog slugs, enforces policy, and resumes by conversation ID', { timeout: HANG_MS }, async t => {
   const h = harness(t)
   const run = await h.call('spawn_worker', { worker: 'agy:opus', effort: 'max', prompt: 'test' })
   const p = answer(run)
@@ -155,7 +158,7 @@ test('Antigravity resolves catalog slugs, enforces policy, and resumes by conver
   assert.deepEqual(connected.settings.permissions.allow, ['read_url(*)'])
 })
 
-test('background jobs queue follow-ups, wait deadlines leave workers running, and stop allows resume', { timeout: 9000 }, async t => {
+test('background jobs queue follow-ups, wait deadlines leave workers running, and stop allows resume', { timeout: HANG_MS }, async t => {
   const h = harness(t)
   const start = await h.call('spawn_worker', { worker: 'claude:opus', prompt: 'delay', wait: false })
   const { id } = start.structuredContent
@@ -175,7 +178,7 @@ test('background jobs queue follow-ups, wait deadlines leave workers running, an
   assert.equal(resumed.session, 'claude-fixture')
 })
 
-test('recursion, unknown arguments, CLI failure and timeout are tool errors', { timeout: 7000 }, async t => {
+test('recursion, unknown arguments, CLI failure and timeout are tool errors', { timeout: HANG_MS }, async t => {
   const deep = harness(t, { depth: '1' })
   for (const [name, args] of [['spawn_worker', { worker: 'claude:opus', prompt: 'test' }], ['send_worker', { id: 'fixture', message: 'test' }]] as const) {
     const result = await deep.call(name, args)
@@ -196,12 +199,12 @@ test('recursion, unknown arguments, CLI failure and timeout are tool errors', { 
   assert.match(timeout.content[0].text, /timed out after 1s/)
 })
 
-test('EOF reaps the worker process group', { timeout: 6000 }, async t => {
+test('EOF reaps the worker process group', { timeout: HANG_MS }, async t => {
   const h = harness(t)
   const { structuredContent: { id } } = await h.call('spawn_worker', { worker: 'claude:haiku', prompt: 'child', wait: false })
   let pids: number[] = []
   const pidFile = join(h.root, 'pids')
-  for (let attempt = 0; attempt < 100 && pids.length === 0; attempt++) {
+  for (let attempt = 0; attempt < 400 && pids.length === 0; attempt++) {
     try { pids = JSON.parse(readFileSync(pidFile, 'utf8')) } catch { await new Promise(resolve => setTimeout(resolve, 25)) }
   }
   assert.equal(pids.length, 2)

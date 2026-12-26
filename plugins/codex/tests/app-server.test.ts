@@ -358,7 +358,9 @@ test('a matching steer reply with no clientId echo is delivered once', async ($,
 })
 
 test('a short steer budget leaves the append at least two seconds and an expired delivery queues', async ($, on) => {
-  const h = host(on, { hold: true, deadlineLag: { short: 8300, expired: 10000 } })
+  // The engine sets the hook budget: 10 s on Claude Code 2.1.336, 40 s on 2.1.349.
+  // The expired lag must outlast both.
+  const h = host(on, { hold: true, deadlineLag: { short: 8300, expired: 60000 } })
   await spawn($, 'default')
   const stream = turn($)
   await stream.next()
