@@ -1,6 +1,6 @@
 {
   "name": "worker-bridge",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Delegate tasks to Claude and Antigravity workers from Codex.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

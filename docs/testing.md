@@ -41,6 +41,10 @@ CLAUDE_CONFIG_DIR="$PWD/.proof/<name>/claude" claude -p \
   --plugin-dir "$PWD/plugins/codex" --plugin-dir "$PWD/plugins/agy" ...
 ```
 
+An installed copy of the same plugin wins over `--plugin-dir`. To test a checkout with
+your normal login, keep your config directory and add `--setting-sources project`, which
+leaves the installed plugins out. The first line of the bridge log names the version that ran.
+
 Use a throwaway git repo and synthetic prompts. Spawn one worker per backend. For plan
 mode, show that the write was refused. For worktrees, show that the file exists only in the
 reported worktree. An isolated configuration keeps bridge logs in its
@@ -75,6 +79,20 @@ To exercise an installed copy, add the checkout as a local marketplace and
 run `codex plugin add worker-bridge@worker-bridge`. In a fresh Codex session opened
 outside the checkout, check that `workers` starts from the plugin cache and
 runs workers in the session's working directory.
+
+## Ultra delegation live probe
+
+Verified live on 2026-12-26 in a Claude Code desktop session with the installed
+0.10.0 plugin and Codex CLI 0.177.3:
+
+- `codex:astra` at Agent effort `max` ran as `gpt-6.3-astra` at `ultra` through
+  the bridge. It started two Codex subagents in parallel with
+  `collaboration.spawn_agent` and returned both results. The Codex rollouts name
+  the worker as the parent of both, and record `gpt-6.3-astra` at `ultra` for each.
+- The 0.10.1 checkout, loaded into `claude -p` with `--plugin-dir`, repeated this with one
+  Codex subagent. It returned a marker from a file in the workspace.
+- The Codex config default was `medium`, so the bridge's effort overrode it.
+- Not covered: subagents that spawn their own subagents, and `codex:sol` at `max`.
 
 ## 0.10.0 live probes
 

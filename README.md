@@ -40,7 +40,7 @@ signed-in CLI. Git is required for worktree isolation.
 
 | CLI | Minimum | Tested through |
 | --- | --- | --- |
-| Codex | 0.154.0 | 0.172.0 |
+| Codex | 0.154.0 | 0.177.3 |
 | Antigravity (`agy`) | 1.5.20 | 1.5.28 |
 
 The bridge refuses a CLI below its minimum. A prerelease ranks below the
@@ -270,7 +270,8 @@ The plugin selects the model from the worker type and uses the Agent or
 Workflow `effort` setting. For Antigravity, `max` maps to the highest supported
 variant. For a Codex model that lists the `ultra` effort (Astra and Sol today),
 `max` runs `ultra`: maximum reasoning, and the worker may delegate to its own
-Codex subagents inside the same sandbox. Claude sees only the worker's final
+Codex subagents inside the same sandbox. Those subagents also run at `ultra`, so
+a fan-out uses more of your Codex quota. Claude sees only the worker's final
 result. Without an effort, Codex uses `model_reasoning_effort` from your Codex
 config, which may itself be `ultra`. The bridge never sends Codex's `persistent` effort. Each worker uses
 the quota of its own CLI account.

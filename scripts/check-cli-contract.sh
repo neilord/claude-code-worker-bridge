@@ -34,7 +34,7 @@ codex_version=$(cli "$codex_bin" --version 2>&1)
 agy_version=$(cli "$agy_bin" --version 2>&1)
 node --input-type=module - "$codex_version" "$agy_version" <<'NODE'
 import { appendFileSync } from 'node:fs'
-import { CLI_SUPPORT, parseCliVersion } from './src/families.ts'
+import { CLI_SUPPORT, parseCliVersion } from './src/cli-version.ts'
 
 const rows = Object.entries(CLI_SUPPORT).map(([backend, { tested }], index) => {
   const output = process.argv[index + 2]

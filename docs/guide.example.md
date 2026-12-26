@@ -33,7 +33,9 @@ session.
 
 Set `model` on native Claude workers when the alias is available to the
 session. An unset value inherits the coordinator's model. The `codex:*` and
-`agy:*` worker types resolve their own model and use `effort`.
+`agy:*` worker types resolve their own model and use `effort`. Always set `effort`
+on `codex:*` workers: without one, the worker inherits the default from the Codex
+config, which may be `ultra`.
 
 Verify with a different model family than the builder. Use SendMessage for
 follow-ups.

@@ -24,3 +24,19 @@ check_missing_cli() {
 check_missing_cli codex 'Codex CLI (codex) was not found on PATH. Install it or set CODEX_BIN.'
 check_missing_cli agy 'Antigravity CLI (agy) was not found on PATH. Install it or set AGY_BIN.' CODEX_BIN=/fixture/codex
 echo 'Missing CLI diagnostics passed (2 cases).'
+
+# Fixture CLIs only print a version, so the script must load the bridge's version
+# module, print the table, then stop at the first missing flag.
+for cli in codex agy; do
+  printf '#!/bin/sh\necho "%s 9.8.7"\n' "$cli" > "$scratch/$cli"
+  chmod +x "$scratch/$cli"
+done
+status=0
+output=$(CODEX_BIN="$scratch/codex" AGY_BIN="$scratch/agy" GITHUB_STEP_SUMMARY='' \
+  bash scripts/check-cli-contract.sh 2>&1) || status=$?
+if [[ $status != 1 || $output != *'| codex | 9.8.7 |'* || $output != *'| agy | 9.8.7 |'* ||
+      $output != *'codex app-server help is missing --stdio' ]]; then
+  printf 'Expected a version table and a missing flag (exit 1), got exit %s: %s\n' "$status" "$output" >&2
+  exit 1
+fi
+echo 'CLI contract version table passed.'

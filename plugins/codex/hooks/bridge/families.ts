@@ -1,5 +1,8 @@
 import type { EngineInterface, PluginOptions } from 'claude-code'
 import { AGY_FAMILIES, parseAgyCatalog, selectAgyModel } from './agy'
+import { CLI_SUPPORT, parseCliVersion } from './cli-version'
+
+export { CLI_SUPPORT, parseCliVersion }
 
 // Like `sonnet` or `opus`, a family names no version: it resolves to the
 // newest listed model of that family in the Codex model catalog, on every run,
@@ -23,7 +26,7 @@ const FAMILIES: Record<string, Family> = {
 }
 
 // Written into every bridge log, so a log shows which build of the mod ran.
-export const VERSION = '0.10.0'
+export const VERSION = '0.10.1'
 
 export const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 // What the bridge may send to Codex. `ultra` is reached only through `max`;
@@ -41,13 +44,6 @@ export function codexEffort(model: string | undefined, effort: string | undefine
 }
 
 export type Backend = 'codex' | 'agy'
-
-export const CLI_SUPPORT = {
-  // 0.154.0 added exec --worktree and has the required app-server schema and exec flags.
-  codex: { minimum: '0.154.0', tested: '0.172.0' },
-  // The exact floor for the full stream and sandbox contract is unverified. See ADR 0008.
-  agy: { minimum: '1.5.20', tested: '1.5.28' },
-}
 
 export const backendOf = (agent: { backend?: Backend }): Backend => agent.backend ?? 'codex'
 export const label = (agent: { backend?: Backend }) => (backendOf(agent) === 'agy' ? 'Antigravity' : 'Codex')
@@ -154,11 +150,6 @@ const cliVersions = new Map<string, Promise<string | undefined>>()
 export function resetCliCache() {
   cliVersions.clear()
   agyCatalogs.clear()
-}
-
-export function parseCliVersion(output: string) {
-  // Ignore diagnostics that merely mention a version number.
-  return output.match(/^[ \t]*(?:(?:codex(?:-cli)?|agy|antigravity(?:[- ]cli)?)[ \t]+)?v?(\d+\.\d+\.\d+(?:-[\da-z-]+(?:\.[\da-z-]+)*)?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?)(?=[ \t\r]*$|[ \t]+\()/im)?.[1]
 }
 
 export async function readCliVersion($: EngineInterface, path: string, timeoutMs: number) {
